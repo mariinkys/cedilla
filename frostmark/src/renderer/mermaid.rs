@@ -4,15 +4,15 @@ use cosmic::{
     iced::{Alignment, Length, widget::image::Handle},
     widget,
 };
-use merman::diagram_theme::{DiagramThemeCompiler, ThemeAppearance, ThemeRecipeV1};
 use merman::svg::{CssOverridePolicy, SvgOutputPolicy, SvgPipelinePreset, export::RasterOptions};
+use merman::theme::{Appearance, BuiltinPreset, Color, ThemeSelection};
 use merman::{OperationControl, PngRequest, RenderOutput, RenderRequest, Renderer, SvgRequest};
 
 use crate::{MarkWidget, renderer::ValidTheme, structs::RenderedSpan};
 
 const SCALE: f32 = 2.0;
 /// Built-in merman design with paired Light/Dark appearances ("editor", "gruvbox" or "ayu").
-const THEME_DESIGN: &str = "editor";
+const THEME_DESIGN: BuiltinPreset = BuiltinPreset::Studio;
 type Rendered = (Handle, f32);
 
 thread_local! {
@@ -70,21 +70,14 @@ pub fn render_mermaid_png(
     scale: f32,
 ) -> Result<(Vec<u8>, f32), Box<dyn std::error::Error>> {
     let appearance = if is_dark {
-        ThemeAppearance::Dark
+        Appearance::Dark
     } else {
-        ThemeAppearance::Light
+        Appearance::Light
     };
 
-    let compiler = DiagramThemeCompiler::new();
-    let mut recipe = compiler.export_preset_document(THEME_DESIGN)?;
     // Drop the preset's painted canvas so the diagram sits on the app background.
-    if let ThemeRecipeV1::Design { design } = &mut recipe {
-        design.canvas = None;
-        for overrides in design.appearances.iter_mut().flat_map(|a| a.values_mut()) {
-            overrides.canvas = None;
-        }
-    }
-    let theme = compiler.compile_document(recipe, Some(appearance))?;
+    let theme =
+        ThemeSelection::preset(THEME_DESIGN, Some(appearance)).with_background(Color::TRANSPARENT);
 
     let policy = SvgOutputPolicy {
         preset: SvgPipelinePreset::ResvgSafe,
@@ -105,7 +98,7 @@ pub fn render_mermaid_png(
                 options: RasterOptions::default().with_scale(scale),
             },
         )
-        .with_theme(theme),
+        .with_native_theme(theme),
     )?;
 
     let RenderOutput::Png(Some(png)) = output else {
