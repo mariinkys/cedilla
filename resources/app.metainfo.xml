@@ -154,9 +154,19 @@
   </keywords>
 
   <releases>
+    <release version="0.1.15" date="2026-12-05">
+        <description>
+            <p
+                >New animations when opening and closing menus (thanks to libcosmic updates)</p>
+            <p
+                >Fixed issue that made the main canvas lose left padding when the context drawer was open</p>
+            <p>Updated dependencies</p>
+        </description>
+    </release>
     <release version="0.1.14" date="2026-11-01">
         <description>
-            <p>Fixed issue that prevented Copy and Paste from working correctly on Wayland</p>
+            <p
+                >Fixed issue that prevented Copy and Paste from working correctly on Wayland</p>
             <p>Improved navbar handling and behavior</p>
             <p>Improved scroll-sync handling and behavior</p>
             <p>Various performance tweaks and improvments</p>
@@ -167,7 +177,8 @@
         <description>
             <p>Added Mermaid Diagrams support</p>
             <p>Added interactive checkbox support to the preview pane</p>
-            <p>Fixed issue that triggered save confirmation dialog when it shouldn't</p>
+            <p
+                >Fixed issue that triggered save confirmation dialog when it shouldn't</p>
             <p>Improved performance on documents with large codeblocks</p>
             <p>Refactored Typst support approach</p>
             <p>Updated dependencies</p>
