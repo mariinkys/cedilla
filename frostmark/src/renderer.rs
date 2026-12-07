@@ -151,10 +151,16 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
         let block_element = is_block_element(node);
         if block_element {
             alignment_read(&mut data, &attrs);
+            auto_rtl(&mut data, node);
         }
 
         let e = match name.as_str() {
-            "summary" | "kbd" | "span" | "html" | "body" | "div" | "thead" | "tbody" | "tfoot" => {
+            "span" | "kbd" => {
+                // Inline: let the surrounding block align the whole line.
+                data.alignment = None;
+                self.render_children(node, data)
+            }
+            "summary" | "html" | "body" | "div" | "thead" | "tbody" | "tfoot" => {
                 self.render_children(node, data)
             }
             "center" => {
@@ -178,28 +184,56 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
             "h4" => padded_heading(self.render_children(node, data.heading(4)), 4.0),
             "h5" => padded_heading(self.render_children(node, data.heading(5)), 3.0),
             "h6" => padded_heading(self.render_children(node, data.heading(6)), 3.0),
-            "sub" => self.render_children(node, data.heading(7)),
+            "sub" => {
+                data.alignment = None;
+                self.render_children(node, data.heading(7))
+            }
             "sup" => RenderedSpan::Spans(vec![
                 widget::span(to_superscript(&extract_text(node))).size(self.text_size),
             ]),
-            "rt" => self.render_children(node, data.heading(7).insert(ChildDataFlags::INSIDE_RUBY)),
+            "rt" => {
+                data.alignment = None;
+                self.render_children(node, data.heading(7).insert(ChildDataFlags::INSIDE_RUBY))
+            }
 
-            "blockquote" => widget::stack!(
-                widget::row![
-                    widget::space().width(25),
-                    self.render_children(node, data).render()
-                ],
-                widget::rule::vertical(3)
-            )
-            .into(),
+            "blockquote" => {
+                let rtl = matches!(data.alignment, Some(ChildAlignment::Right));
+                let content = self.render_children(node, data).render();
+                let bar = widget::rule::vertical(3);
 
-            "b" | "strong" => self.render_children(node, data.insert(ChildDataFlags::BOLD)),
-            "em" | "i" => self.render_children(node, data.insert(ChildDataFlags::ITALIC)),
-            "u" => self.render_children(node, data.insert(ChildDataFlags::UNDERLINE)),
+                if rtl {
+                    // Quote bar on the right, text flowing right-to-left.
+                    widget::stack!(
+                        widget::row![content, widget::space().width(25)],
+                        widget::container(bar)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(cosmic::iced::Alignment::End)
+                    )
+                    .into()
+                } else {
+                    widget::stack!(widget::row![widget::space().width(25), content], bar).into()
+                }
+            }
+
+            "b" | "strong" => {
+                data.alignment = None;
+                self.render_children(node, data.insert(ChildDataFlags::BOLD))
+            }
+            "em" | "i" => {
+                data.alignment = None;
+                self.render_children(node, data.insert(ChildDataFlags::ITALIC))
+            }
+            "u" => {
+                data.alignment = None;
+                self.render_children(node, data.insert(ChildDataFlags::UNDERLINE))
+            }
             "del" | "s" | "strike" => {
+                data.alignment = None;
                 self.render_children(node, data.insert(ChildDataFlags::STRIKETHROUGH))
             }
             "code" => {
+                data.alignment = None;
                 self.current_code_language = get_attr(&attrs, "class")
                     .and_then(|c| c.strip_prefix("language-"))
                     .map(str::to_owned);
@@ -213,7 +247,10 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
                 self.current_code_language = None;
                 result
             }
-            "mark" => self.render_children(node, data.insert(ChildDataFlags::HIGHLIGHT)),
+            "mark" => {
+                data.alignment = None;
+                self.render_children(node, data.insert(ChildDataFlags::HIGHLIGHT))
+            }
 
             "details" => self.draw_details(node, data),
             "a" => self.draw_link(node, &attrs, data),
@@ -258,17 +295,29 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
 
             "ul" => {
                 data.li_ordered_number = None;
+                let rtl = matches!(data.alignment, Some(ChildAlignment::Right));
+                let padding = if rtl {
+                    Padding::default().right(20)
+                } else {
+                    Padding::default().left(20)
+                };
                 widget::column![self.render_children(node, data).render()]
-                    .padding(Padding::default().left(20))
+                    .padding(padding)
                     .into()
             }
             "ol" => {
                 let start = get_attr_num(&attrs, "start").unwrap_or(1.0) as usize;
+                let rtl = matches!(data.alignment, Some(ChildAlignment::Right));
+                let padding = if rtl {
+                    Padding::default().right(20)
+                } else {
+                    Padding::default().left(20)
+                };
                 widget::column![
                     self.render_children(node, data.ordered_from(start))
                         .render()
                 ]
-                .padding(Padding::default().left(20))
+                .padding(padding)
                 .into()
             }
             "li" => {
@@ -287,12 +336,26 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
                 if is_task_item(node) {
                     self.render_children(node, data).render().into()
                 } else {
+                    let rtl = matches!(data.alignment, Some(ChildAlignment::Right));
+
+                    // Right-to-left lists put the marker after the text so it
+                    // lands on the right edge of the line, with the gap on the
+                    // side of the text.
                     let bullet = if let Some(num) = data.li_ordered_number {
-                        widget::text!("{num}. ").size(size)
+                        format!("{}{num}. ", if rtl { " " } else { "" })
+                    } else if rtl {
+                        " - ".to_string()
                     } else {
-                        widget::text("- ").size(size)
+                        "- ".to_string()
                     };
-                    widget::row![bullet, self.render_children(node, data).render()].into()
+                    let bullet = widget::text(bullet).size(size);
+                    let content = self.render_children(node, data).render();
+
+                    if rtl {
+                        widget::row![content, bullet].into()
+                    } else {
+                        widget::row![bullet, content].into()
+                    }
                 }
             }
 
@@ -513,13 +576,7 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
 
                     // apply alignment to flushed inline rows too
                     if let Some(align) = data.alignment {
-                        let align: cosmic::iced::Alignment = align.into();
-                        column.push(
-                            widget::column![old_row.render()]
-                                .width(Length::Fill)
-                                .align_x(align)
-                                .into(),
-                        );
+                        column.push(old_row.render_aligned(Some(align)).into());
                     } else {
                         column.push(old_row);
                     }
@@ -535,13 +592,7 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
 
         if !row.is_empty() {
             if let Some(align) = data.alignment {
-                let align: cosmic::iced::Alignment = align.into();
-                column.push(
-                    widget::column![row.render()]
-                        .width(Length::Fill)
-                        .align_x(align)
-                        .into(),
-                );
+                column.push(row.render_aligned(Some(align)).into());
             } else {
                 column.push(row);
             }
@@ -631,19 +682,89 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
 }
 
 fn alignment_read(data: &mut ChildData, attrs: &[html5ever::Attribute]) {
+    // Support explicit HTML text direction: `<p dir="rtl">` and friends.
+    if let Some(dir) = get_attr(attrs, "dir") {
+        if dir.eq_ignore_ascii_case("rtl") {
+            data.alignment = Some(ChildAlignment::Right);
+            data.alignment_forced = true;
+        } else if dir.eq_ignore_ascii_case("ltr") {
+            data.alignment = None;
+            data.alignment_forced = true;
+        } else if dir.eq_ignore_ascii_case("auto") {
+            // Let the element's own text decide, even if a parent forced a direction.
+            data.alignment_forced = false;
+        }
+    }
+
     let Some(align) = get_attr(attrs, "align") else {
         return;
     };
 
-    if let "right" | "center" | "centre" = align {
-        data.alignment = Some(if align == "right" {
-            ChildAlignment::Right
-        } else {
-            ChildAlignment::Center
-        });
-    } else if align == "left" {
-        data.alignment = None;
+    match align {
+        "right" => {
+            data.alignment = Some(ChildAlignment::Right);
+            data.alignment_forced = true;
+        }
+        "center" | "centre" => {
+            data.alignment = Some(ChildAlignment::Center);
+            data.alignment_forced = true;
+        }
+        "left" => {
+            data.alignment = None;
+            data.alignment_forced = true;
+        }
+        _ => {}
     }
+}
+
+/// Right-aligns a block when its text is right-to-left and no explicit
+/// direction or alignment was given (same behaviour as HTML `dir="auto"`).
+///
+/// Blocks that don't force a direction recompute this from their own text, so
+/// an English paragraph stays left-aligned even inside an Arabic document.
+fn auto_rtl(data: &mut ChildData, node: &Node) {
+    if data.alignment_forced {
+        return;
+    }
+
+    data.alignment = if is_rtl_text(&extract_text(node)) {
+        Some(ChildAlignment::Right)
+    } else {
+        None
+    };
+}
+
+/// Returns true when the first strong character in `text` belongs to a
+/// right-to-left script.
+fn is_rtl_text(text: &str) -> bool {
+    text.chars().find_map(|c| match c {
+        '\u{200F}' | '\u{061C}' => Some(true), // RLM, ALM
+        '\u{200E}' => Some(false),            // LRM
+        _ if is_rtl_char(c) => Some(true),
+        _ if c.is_alphabetic() => Some(false),
+        _ => None,
+    }) == Some(true)
+}
+
+fn is_rtl_char(c: char) -> bool {
+    c.is_alphabetic()
+        && matches!(
+            c as u32,
+            0x0590..=0x05FF // Hebrew
+            | 0x0600..=0x06FF // Arabic
+            | 0x0700..=0x074F // Syriac
+            | 0x0750..=0x077F // Arabic Supplement
+            | 0x0780..=0x07BF // Thaana
+            | 0x07C0..=0x07FF // NKo
+            | 0x0800..=0x083F // Samaritan
+            | 0x0840..=0x085F // Mandaic
+            | 0x0860..=0x086F // Syriac Supplement
+            | 0x0870..=0x089F // Arabic Extended-B
+            | 0x08A0..=0x08FF // Arabic Extended-A
+            | 0xFB1D..=0xFB4F // Hebrew presentation forms
+            | 0xFB50..=0xFDFF // Arabic presentation forms A
+            | 0xFE70..=0xFEFF // Arabic presentation forms B
+        )
 }
 
 fn get_attr_num(attrs: &[html5ever::Attribute], attr_name: &str) -> Option<f32> {
