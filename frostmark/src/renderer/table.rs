@@ -60,7 +60,7 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
                     body_rows.push(
                         cells
                             .iter()
-                            .map(|cell| self.render_children(cell, data))
+                            .map(|cell| self.render_children(cell, cell_data(cell, data)))
                             .collect(),
                     );
                 }
@@ -108,7 +108,9 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
 
         *header_cells = cells
             .iter()
-            .map(|cell| self.render_children(cell, data.insert(ChildDataFlags::BOLD)))
+            .map(|cell| {
+                self.render_children(cell, cell_data(cell, data.insert(ChildDataFlags::BOLD)))
+            })
             .collect();
     }
 
@@ -226,6 +228,17 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
     //         .spacing(3.)
     //         .into()
     // }
+}
+
+/// Alignment for a single table cell, taken from its own attributes and text.
+fn cell_data(cell: &Node, mut data: ChildData) -> ChildData {
+    if let NodeData::Element { attrs, .. } = &cell.data {
+        let attrs = attrs.borrow();
+        super::alignment_read(&mut data, &attrs);
+    }
+
+    super::auto_rtl(&mut data, cell);
+    data
 }
 
 fn draw_row<'a, M: Clone + 'static, T: ValidTheme + 'a>(

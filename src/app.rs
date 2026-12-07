@@ -41,6 +41,19 @@ mod update;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
+/// Limits for the width of the file sidebar, in points
+const NAVBAR_MIN_WIDTH: u16 = 180;
+const NAVBAR_MAX_WIDTH: u16 = 480;
+
+/// Width of the editor and preview scrollbars while they are visible.
+const SCROLLBAR_WIDTH: f32 = 8.0;
+/// How long the scrollbars stay visible after the last scroll.
+const SCROLLBAR_HIDE_DELAY: std::time::Duration = std::time::Duration::from_millis(1200);
+/// Interval between the frames of the scrollbar fade-out.
+const SCROLLBAR_FADE_STEP: std::time::Duration = std::time::Duration::from_millis(16);
+/// How much of the scrollbar thumb disappears on each fade-out frame.
+const SCROLLBAR_FADE_AMOUNT: f32 = 0.5;
+
 /// The application model stores app-specific state used to describe its interface and
 /// drive its logic.
 pub struct AppModel {
@@ -80,12 +93,51 @@ pub struct AppModel {
     selected_nav_path: Option<PathBuf>,
     /// Folders expanded in the navbar (canonical paths, the vault root included)
     expanded_folders: HashSet<PathBuf>,
+    /// Active drag on the sidebar edge, if any
+    sidebar_resize: Option<SidebarResize>,
+    /// Whether the mouse is over the sidebar edge
+    sidebar_handle_hovered: bool,
+    /// Auto-hiding scrollbars shared by the editor and the preview
+    scrollbars: Scrollbars,
     /// Bumped on every debounced preview refresh request; only the latest one re-renders
     preview_generation: u64,
     /// Gotenberg client, needed for Pdf exporting
     gotenberg_client: gotenberg_pdf::Client,
     /// Application State
     state: State,
+}
+
+/// State for a drag on the sidebar edge
+struct SidebarResize {
+    /// Cursor x at the start of the drag (set on the first cursor move)
+    origin: Option<f32>,
+    /// Sidebar width when the drag started
+    start_width: f32,
+    /// Sidebar width during the drag
+    current_width: u16,
+    /// Whether the cursor moved enough for this to be a resize instead of a click
+    moved: bool,
+}
+
+/// Auto-hide state for the editor and preview scrollbars.
+struct Scrollbars {
+    /// Scrollbar thumb width: [`SCROLLBAR_WIDTH`] when shown, `0.0` when hidden
+    width: f32,
+    /// Bumped on every interaction so timers from older interactions do nothing
+    generation: u64,
+    /// Whether a fade-out animation is running
+    fading: bool,
+}
+
+impl Default for Scrollbars {
+    fn default() -> Self {
+        Self {
+            // Hidden until the pointer enters the editor/preview or they scroll.
+            width: 0.0,
+            generation: 0,
+            fading: false,
+        }
+    }
 }
 
 /// Represents the Application State
@@ -207,6 +259,22 @@ pub enum Message {
     ClipboardText(PasteMode, Option<String>),
     /// A checkbox in the preview was clicked (index in the document, new value)
     ToggleCheckbox(usize, bool),
+
+    /// Mouse pressed on the sidebar edge
+    SidebarResizeStart,
+    /// Cursor moved while dragging the sidebar edge
+    SidebarCursorMoved(f32),
+    /// Mouse released after a click/drag on the sidebar edge
+    SidebarResizeEnd,
+    /// The mouse entered or left the sidebar edge
+    SidebarHandleHovered(bool),
+
+    /// The editor or preview was scrolled/hovered: show the scrollbars again
+    ScrollActivity,
+    /// Hide the scrollbars after the idle delay (stale generations are ignored)
+    ScrollbarIdle(u64),
+    /// One frame of the scrollbar fade-out (stale generations are ignored)
+    ScrollbarFade(u64),
 
     /// Update the HTML renderer state
     UpdateMarkState(UpdateMsg),
@@ -330,6 +398,9 @@ impl cosmic::Application for AppModel {
                 .collect(),
             selected_nav_path: None,
             expanded_folders: HashSet::new(),
+            sidebar_resize: None,
+            sidebar_handle_hovered: false,
+            scrollbars: Scrollbars::default(),
             preview_generation: 0,
             gotenberg_client: gotenberg_pdf::Client::new(&gotenberg_url),
             state: State::Loading,
@@ -440,8 +511,13 @@ impl cosmic::Application for AppModel {
             .width(Length::Shrink);
 
         if !self.core().is_condensed() {
-            nav = nav.max_width(280);
-            nav = nav.width(Length::Fixed(280.)); // remove if it ever get's fixed (needed right now in iced-rebase branch)
+            let navbar_width = self
+                .sidebar_resize
+                .as_ref()
+                .map_or(self.config.navbar_width, |resize| resize.current_width);
+            let width = f32::from(navbar_width.clamp(NAVBAR_MIN_WIDTH, NAVBAR_MAX_WIDTH));
+            nav = nav.max_width(width);
+            nav = nav.width(Length::Fixed(width)); // remove if it ever get's fixed (needed right now in iced-rebase branch)
         }
 
         Some(
@@ -621,7 +697,18 @@ impl cosmic::Application for AppModel {
                 panes,
                 preview_state,
                 self.cedilla_font,
+                self.scrollbars.width,
             ),
+        };
+
+        // The sidebar edge is only available while the sidebar is actually visible
+        let content: Element<_> = if self.core.nav_bar_active() && !self.core.is_condensed() {
+            row![self.sidebar_resize_handle(), content]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            content
         };
 
         toaster(&self.toasts, container(content).center(Length::Fill))
@@ -643,7 +730,7 @@ impl cosmic::Application for AppModel {
         };
 
         // Add subscriptions which are always active.
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             // Watch for key_bind inputs
             cosmic::iced::event::listen_with(|event, status, _| match event {
                 Event::Keyboard(cosmic::iced::keyboard::Event::KeyPressed {
@@ -691,6 +778,22 @@ impl cosmic::Application for AppModel {
             // Watch for external file changes
             file_watch_subscription(watched_path),
         ];
+
+        // While dragging the sidebar edge, keep following the cursor even when it
+        // leaves the (narrow) handle.
+        if self.sidebar_resize.is_some() {
+            subscriptions.push(cosmic::iced::event::listen_with(|event, _status, _| {
+                match event {
+                    Event::Mouse(cosmic::iced::core::mouse::Event::CursorMoved { position }) => {
+                        Some(Message::SidebarCursorMoved(position.x))
+                    }
+                    Event::Mouse(cosmic::iced::core::mouse::Event::ButtonReleased(
+                        cosmic::iced::core::mouse::Button::Left,
+                    )) => Some(Message::SidebarResizeEnd),
+                    _ => None,
+                }
+            }));
+        }
 
         Subscription::batch(subscriptions)
     }
@@ -763,6 +866,17 @@ impl cosmic::Application for AppModel {
             Message::PaneDragged(event) => self.handle_pane_dragged(event),
             Message::ScrollChanged(id, viewport) => self.handle_scroll_changed(id, viewport),
 
+            // Sidebar
+            Message::SidebarResizeStart => self.handle_sidebar_resize_start(),
+            Message::SidebarCursorMoved(x) => self.handle_sidebar_cursor_moved(x),
+            Message::SidebarResizeEnd => self.handle_sidebar_resize_end(),
+            Message::SidebarHandleHovered(hovered) => self.handle_sidebar_handle_hovered(hovered),
+
+            // Auto-hiding scrollbars
+            Message::ScrollActivity => self.handle_scroll_activity(),
+            Message::ScrollbarIdle(generation) => self.handle_scrollbar_idle(generation),
+            Message::ScrollbarFade(generation) => self.handle_scrollbar_fade(generation),
+
             // Config
             Message::ConfigInput(input) => self.handle_config_input(input),
 
@@ -784,6 +898,42 @@ impl AppModel {
         } else {
             Task::none()
         }
+    }
+
+    /// A thin draggable edge between the file sidebar and the main content.
+    ///
+    /// Dragging it resizes the sidebar, a plain click toggles it.
+    fn sidebar_resize_handle(&self) -> Element<'_, Message> {
+        let highlighted = self.sidebar_handle_hovered || self.sidebar_resize.is_some();
+
+        let line = container(horizontal().width(2.).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .class(theme::Container::custom(move |theme| {
+                let cosmic = theme.cosmic();
+                cosmic::iced::widget::container::Style {
+                    background: highlighted.then(|| {
+                        cosmic::iced::Background::Color(cosmic::iced::Color::from(
+                            cosmic.bg_component_color(),
+                        ))
+                    }),
+                    ..Default::default()
+                }
+            }));
+
+        // Keep the handle at a fixed, small width: sizing it as Fill would make
+        // it share the row with the editor and open a huge gap.
+        let hit_area = container(line)
+            .width(Length::Fixed(7.))
+            .height(Length::Fill);
+
+        cosmic::widget::mouse_area(hit_area)
+            .interaction(cosmic::iced::core::mouse::Interaction::ResizingHorizontally)
+            .on_press(Message::SidebarResizeStart)
+            .on_enter(Message::SidebarHandleHovered(true))
+            .on_exit(Message::SidebarHandleHovered(false))
+            .into()
     }
 
     /// Settings context page
@@ -1007,6 +1157,36 @@ impl AppModel {
 // VIEWS
 //
 
+/// A vertical scrollbar whose width can be animated to fade it out.
+fn fading_scrollbar(width: f32) -> scrollable::Direction {
+    let width = width.clamp(0.0, SCROLLBAR_WIDTH);
+
+    scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new()
+            .width(width)
+            .scroller_width(width)
+            .padding(8.0),
+    )
+}
+
+/// Wakes the scrollbars while the pointer moves over the editor or preview.
+///
+/// While they are hidden (or fading) pointer movement brings them back. Once
+/// they are fully visible, movement is ignored so the widget tree is not
+/// rebuilt for every pixel of motion.
+fn scroll_activity_area<'a>(
+    content: Element<'a, Message>,
+    scrollbars_hidden: bool,
+) -> Element<'a, Message> {
+    let mut area = cosmic::widget::mouse_area(content).on_enter(Message::ScrollActivity);
+
+    if scrollbars_hidden {
+        area = area.on_move(|_| Message::ScrollActivity);
+    }
+
+    area.into()
+}
+
 /// View of the header of this screen
 fn cedilla_main_view<'a>(
     app_config: &'a CedillaConfig,
@@ -1015,6 +1195,7 @@ fn cedilla_main_view<'a>(
     panes: &'a pane_grid::State<PaneContent>,
     preview_state: &'a PreviewState,
     font: Font,
+    scrollbar_width: f32,
 ) -> Element<'a, Message> {
     let spacing = theme::active().cosmic().spacing;
 
@@ -1055,6 +1236,8 @@ fn cedilla_main_view<'a>(
                     .on_action(Message::Edit),
             )
             .id(editor_scrollable_id())
+            .direction(fading_scrollbar(scrollbar_width))
+            .class(theme::style::iced::Scrollable::Minimal)
             .on_scroll(|vp| Message::ScrollChanged(editor_scrollable_id(), vp))
             .height(Length::Fixed(size.height - 5.)) // This is a bit of a workaround but it works,
             .into()
@@ -1081,7 +1264,7 @@ fn cedilla_main_view<'a>(
                 .padding(3.)
                 .width(Length::Fill)
                 .class(theme::Container::Card),
-            create_editor()
+            scroll_activity_area(create_editor().into(), scrollbar_width < SCROLLBAR_WIDTH)
         ])
         .width(Length::Fill)
         .height(Length::Fill)
@@ -1144,6 +1327,8 @@ fn cedilla_main_view<'a>(
                             }),
                     )
                     .id(preview_scrollable_id())
+                    .direction(fading_scrollbar(scrollbar_width))
+                    .class(theme::style::iced::Scrollable::Minimal)
                     .on_scroll(|vp| Message::ScrollChanged(preview_scrollable_id(), vp))
                     .width(Length::Fill),
                 )
@@ -1152,6 +1337,9 @@ fn cedilla_main_view<'a>(
                 .height(Length::Fill)
                 .into(),
             };
+
+            // Bring the scrollbars back while the pointer moves over the pane.
+            let pane_content = scroll_activity_area(pane_content, scrollbar_width < SCROLLBAR_WIDTH);
 
             pane_grid::Content::new(pane_content)
                 .title_bar(pane_grid::TitleBar::new(create_title(icon_name, title)).padding(3.))

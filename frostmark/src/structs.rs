@@ -7,7 +7,7 @@ use std::{ops::Add, sync::Arc};
 
 use bitflags::bitflags;
 use cosmic::iced::{
-    Element, Font,
+    Element, Font, Length,
     widget::{self, text_editor},
 };
 
@@ -18,6 +18,10 @@ pub struct ChildData {
     pub heading_weight: u16,
     pub flags: ChildDataFlags,
     pub alignment: Option<ChildAlignment>,
+    /// Whether `alignment` came from an explicit `dir`/`align` attribute
+    /// instead of being detected from the text. Explicit alignment is
+    /// inherited unchanged, while detected alignment is recomputed per block.
+    pub alignment_forced: bool,
 
     pub li_ordered_number: Option<usize>,
 }
@@ -456,12 +460,37 @@ where
 
     // btw it supports clone so it's fine if we dont ref
     pub fn render(self) -> Element<'a, M, T> {
+        self.render_aligned(None)
+    }
+
+    /// Renders the span with the text aligned inside the available width.
+    ///
+    /// The alignment is applied to the text paragraph itself (not just by
+    /// moving the widget), so every wrapped line lines up on the correct side.
+    pub fn render_aligned(self, align: Option<ChildAlignment>) -> Element<'a, M, T> {
         match self {
-            RenderedSpan::Spans(spans) => widget::rich_text(spans)
-                .on_link_click(|n| n)
-                .wrapping(widget::text::Wrapping::WordOrGlyph)
-                .into(),
-            RenderedSpan::Elem(element, _) => element,
+            RenderedSpan::Spans(spans) => {
+                let mut text = widget::rich_text(spans)
+                    .on_link_click(|n| n)
+                    .wrapping(widget::text::Wrapping::WordOrGlyph);
+
+                if let Some(align) = align {
+                    let align: cosmic::iced::Alignment = align.into();
+                    text = text.width(Length::Fill).align_x(align);
+                }
+
+                text.into()
+            }
+            RenderedSpan::Elem(element, _) => match align {
+                Some(align) => {
+                    let align: cosmic::iced::Alignment = align.into();
+                    widget::column![element]
+                        .width(Length::Fill)
+                        .align_x(align)
+                        .into()
+                }
+                None => element,
+            },
             RenderedSpan::None => widget::Column::new().into(),
         }
     }
