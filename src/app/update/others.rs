@@ -26,16 +26,13 @@ impl AppModel {
 
         let content = editor.content.text();
 
-        if self.config.is_gotenberg_configured() && !content.trim().is_empty() {
-            let client = self.gotenberg_client.clone();
+        if !content.trim().is_empty() {
             let file_path = editor.path.clone();
 
             Task::perform(
                 async move {
                     match utils::files::open_pdf_file_saver().await {
-                        Some(path) => {
-                            Some(utils::pdf::export_pdf(client, file_path, content, path).await)
-                        }
+                        Some(path) => Some(utils::pdf::export_pdf(file_path, content, path).await),
                         // Error selecting where to save the file
                         None => None,
                     }

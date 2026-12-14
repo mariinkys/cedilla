@@ -11,18 +11,26 @@ html5ever = "0.40.1"
 markup5ever_rcdom = "0.40.1"
 bitflags = "2.13.1"
 
-comrak = { version = "1.3.0", default-features = false, optional = true }
+comrak = { version = "1.4.0", default-features = false, optional = true }
 widgets = { path = "../widgets" }
 
 typst = "0.15.1"
 typst-render = "0.15.1"
 typst-layout = "0.15.1"
 typst-assets = { version = "0.15.1", features = ["fonts"] }
+typst-pdf = "0.15.1"
+typst-kit = { version = "0.15.1", default-features = false, features = [
+    "scan-fonts",
+    "embedded-fonts",
+] }
 
-merman = { version = "0.12.0", default-features = false, features = [
+merman = { version = "0.12.4", default-features = false, features = [
     "png",
+    "outlined-svg",
     "system-fonts",
     "all-diagrams",
+    "layout-dagre",
+    "layout-elk",
 ] }
 image.workspace = true
 
