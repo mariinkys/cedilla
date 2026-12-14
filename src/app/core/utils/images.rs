@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
 use cosmic::{Action, Task};
 use frostmark::MarkState;
@@ -13,6 +13,69 @@ pub struct Image {
     pub url: String,
     #[allow(unused)]
     pub is_svg: bool,
+    /// The decoded frames, if this is an animated GIF
+    pub gif: Option<Arc<widgets::gif::Frames>>,
+}
+
+impl Image {
+    /// Decodes animated GIFs off the UI thread; other images are left as bytes.
+    async fn new(bytes: Vec<u8>, url: String, is_svg: bool) -> Self {
+        let gif = if bytes.starts_with(b"GIF8") {
+            let copy = bytes.clone();
+            tokio::task::spawn_blocking(move || decode_gif(&copy))
+                .await
+                .ok()
+                .flatten()
+                .map(Arc::new)
+        } else {
+            None
+        };
+
+        Self {
+            bytes,
+            url,
+            is_svg,
+            gif,
+        }
+    }
+}
+
+/// Decodes the frames of an animated GIF. Returns `None` for a still GIF
+fn decode_gif(bytes: &[u8]) -> Option<widgets::gif::Frames> {
+    use ::image::AnimationDecoder;
+
+    /// stop decoding past this much memory; the frames so far still play.
+    const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+    let decoder = ::image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut frames = Vec::new();
+    let mut memory = 0;
+
+    for frame in decoder.into_frames() {
+        let frame = frame.ok()?;
+        let (numer, denom) = frame.delay().numer_denom_ms();
+        let ms = numer.checked_div(denom).unwrap_or(0);
+
+        let delay = Duration::from_millis(if ms < 20 { 100 } else { ms.into() });
+
+        // full-size frame, already combined with the previous ones
+        let buffer = frame.into_buffer();
+        memory += buffer.len();
+        if memory > MAX_BYTES {
+            break;
+        }
+        let (width, height) = buffer.dimensions();
+        frames.push((
+            cosmic::widget::image::Handle::from_rgba(width, height, buffer.into_raw()),
+            delay,
+        ));
+    }
+
+    if frames.len() > 1 {
+        widgets::gif::Frames::new(frames)
+    } else {
+        None
+    }
 }
 
 async fn load_image(url: String, base_path: Option<PathBuf>) -> Result<Image, anywho::Error> {
@@ -52,7 +115,7 @@ async fn load_image(url: String, base_path: Option<PathBuf>) -> Result<Image, an
             .map(|e| e.eq_ignore_ascii_case("svg"))
             .unwrap_or(false);
 
-        Ok(Image { bytes, url, is_svg })
+        Ok(Image::new(bytes, url, is_svg).await)
     } else if parsed.scheme() == "http" || parsed.scheme() == "https" {
         let response = reqwest::get(url.clone())
             .await
@@ -72,7 +135,7 @@ async fn load_image(url: String, base_path: Option<PathBuf>) -> Result<Image, an
             .map_err(|e| anywho::anywho!("{e}"))?
             .to_vec();
 
-        Ok(Image { bytes, url, is_svg })
+        Ok(Image::new(bytes, url, is_svg).await)
     } else {
         Err(anywho::anywho!(
             "Unsupported URL scheme: {}",

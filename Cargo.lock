@@ -780,6 +780,7 @@ dependencies = [
  "icu_collator",
  "icu_locale",
  "ignore",
+ "image",
  "jiff 1.1.1",
  "libcosmic",
  "notify 9.0.0",
