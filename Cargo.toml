@@ -35,6 +35,7 @@ font-kit.workspace = true
 grep.workspace = true
 notify.workspace = true
 jiff.workspace = true
+image.workspace = true
 
 # PDF Generation
 regex.workspace = true
@@ -74,7 +75,7 @@ url = "2.5.9"
 regex = "1.13.2"
 pulldown-cmark = "0.13.6"
 font-kit = "0.14.3"
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "gif"] }
 grep = "0.4.2"
 notify = "9.0.0"
 jiff = "1.1.1"

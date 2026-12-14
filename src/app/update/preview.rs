@@ -35,6 +35,8 @@ impl AppModel {
             Ok(image) => {
                 if image.is_svg {
                     preview.insert_svg(image.url, image.bytes);
+                } else if let Some(frames) = image.gif {
+                    preview.insert_gif(image.url, frames);
                 } else {
                     preview.insert_image(image.url, image.bytes);
                 }

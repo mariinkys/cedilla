@@ -3,7 +3,7 @@
 use crate::app::app_menu::MenuAction;
 use crate::app::context_page::ContextPage;
 use crate::app::core::editor::EditorState;
-use crate::app::core::preview::MarkdownPreview;
+use crate::app::core::preview::{MarkdownPreview, PreviewImage};
 use crate::app::core::project::{ProjectNode, canonical};
 use crate::app::core::utils::clipboard::{ClipboardContent, PasteMode};
 use crate::app::core::utils::search::SearchAction;
@@ -1293,7 +1293,9 @@ fn cedilla_main_view<'a>(
                             .text_size(app_config.text_size)
                             .code_highlight_theme(highlighter_theme)
                             .on_drawing_image(|info| {
-                                if let Some(image) = preview.images.get(info.url).cloned() {
+                                if let Some(PreviewImage::Still(image)) =
+                                    preview.images.get(info.url).cloned()
+                                {
                                     let mut img = widget::image(image);
                                     if let Some(w) = info.width {
                                         img = img.width(w);
@@ -1302,6 +1304,17 @@ fn cedilla_main_view<'a>(
                                         img = img.height(h);
                                     }
                                     img.into()
+                                } else if let Some(PreviewImage::Animated(frames)) =
+                                    preview.images.get(info.url)
+                                {
+                                    let mut gif = widgets::gif::Gif::new(frames.clone());
+                                    if let Some(w) = info.width {
+                                        gif = gif.width(w);
+                                    }
+                                    if let Some(h) = info.height {
+                                        gif = gif.height(h);
+                                    }
+                                    gif.into()
                                 } else if let Some(svg_f) = preview.svgs.get(info.url).cloned() {
                                     let mut svg = widget::svg(svg_f);
                                     if let Some(w) = info.width {
