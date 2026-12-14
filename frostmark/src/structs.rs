@@ -18,10 +18,17 @@ pub struct ChildData {
     pub heading_weight: u16,
     pub flags: ChildDataFlags,
     pub alignment: Option<ChildAlignment>,
-    /// Whether `alignment` came from an explicit `dir`/`align` attribute
-    /// instead of being detected from the text. Explicit alignment is
-    /// inherited unchanged, while detected alignment is recomputed per block.
+    /// Whether `alignment` came from an explicit `align` attribute or a
+    /// `<center>` tag instead of following the text direction. Explicit
+    /// alignment is inherited unchanged, while derived alignment is
+    /// recomputed per block.
     pub alignment_forced: bool,
+    /// Whether the text direction is right-to-left. Kept apart from
+    /// `alignment`, since right-aligned text isn't necessarily RTL.
+    pub rtl: bool,
+    /// Whether `rtl` came from an explicit `dir` attribute (or was fixed by a
+    /// parent list) instead of being detected from the block's own text.
+    pub direction_forced: bool,
 
     pub li_ordered_number: Option<usize>,
 }

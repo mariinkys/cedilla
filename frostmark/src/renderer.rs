@@ -165,6 +165,8 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
             }
             "center" => {
                 data.alignment = Some(ChildAlignment::Center);
+                // Explicit, so child blocks keep it instead of re-detecting.
+                data.alignment_forced = true;
                 self.render_children(node, data)
             }
             "pre" => widget::column![
@@ -197,7 +199,7 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
             }
 
             "blockquote" => {
-                let rtl = matches!(data.alignment, Some(ChildAlignment::Right));
+                let rtl = data.rtl;
                 let content = self.render_children(node, data).render();
                 let bar = widget::rule::vertical(3);
 
@@ -295,7 +297,10 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
 
             "ul" => {
                 data.li_ordered_number = None;
-                let rtl = matches!(data.alignment, Some(ChildAlignment::Right));
+                let rtl = data.rtl;
+                // The whole list follows one direction, so items don't
+                // re-detect it and end up on the other side of the padding.
+                data.direction_forced = true;
                 let padding = if rtl {
                     Padding::default().right(20)
                 } else {
@@ -307,7 +312,9 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
             }
             "ol" => {
                 let start = get_attr_num(&attrs, "start").unwrap_or(1.0) as usize;
-                let rtl = matches!(data.alignment, Some(ChildAlignment::Right));
+                let rtl = data.rtl;
+                // The whole list follows one direction (see "ul").
+                data.direction_forced = true;
                 let padding = if rtl {
                     Padding::default().right(20)
                 } else {
@@ -336,7 +343,7 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
                 if is_task_item(node) {
                     self.render_children(node, data).render().into()
                 } else {
-                    let rtl = matches!(data.alignment, Some(ChildAlignment::Right));
+                    let rtl = data.rtl;
 
                     // Right-to-left lists put the marker after the text so it
                     // lands on the right edge of the line, with the gap on the
@@ -583,6 +590,12 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
                 }
 
                 column.push(element);
+            } else if data.rtl && !(is_text_span(&row) && is_text_span(&element)) {
+                // Rows of widgets (checkboxes, images, ...) are laid out left to
+                // right, so in RTL text each new piece goes on the left. Plain
+                // text spans stay in logical order: the text shaper handles
+                // their direction.
+                row = element + row;
             } else {
                 row = row + element;
             }
@@ -682,17 +695,19 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
 }
 
 fn alignment_read(data: &mut ChildData, attrs: &[html5ever::Attribute]) {
-    // Support explicit HTML text direction: `<p dir="rtl">` and friends.
+    // Explicit HTML text direction: `<p dir="rtl">` and friends. This sets the
+    // direction only; the alignment follows it in `auto_rtl` unless an `align`
+    // attribute (here or on a parent) says otherwise.
     if let Some(dir) = get_attr(attrs, "dir") {
         if dir.eq_ignore_ascii_case("rtl") {
-            data.alignment = Some(ChildAlignment::Right);
-            data.alignment_forced = true;
+            data.rtl = true;
+            data.direction_forced = true;
         } else if dir.eq_ignore_ascii_case("ltr") {
-            data.alignment = None;
-            data.alignment_forced = true;
+            data.rtl = false;
+            data.direction_forced = true;
         } else if dir.eq_ignore_ascii_case("auto") {
             // Let the element's own text decide, even if a parent forced a direction.
-            data.alignment_forced = false;
+            data.direction_forced = false;
         }
     }
 
@@ -717,33 +732,74 @@ fn alignment_read(data: &mut ChildData, attrs: &[html5ever::Attribute]) {
     }
 }
 
-/// Right-aligns a block when its text is right-to-left and no explicit
-/// direction or alignment was given (same behaviour as HTML `dir="auto"`).
+/// Detects the text direction of a block (like HTML `dir="auto"`) unless it
+/// was set explicitly, then right-aligns RTL blocks unless an explicit
+/// alignment applies.
 ///
-/// Blocks that don't force a direction recompute this from their own text, so
-/// an English paragraph stays left-aligned even inside an Arabic document.
+/// Blocks that don't force a direction recompute it from their own text, so
+/// an English paragraph stays left-to-right even inside an Arabic document.
 fn auto_rtl(data: &mut ChildData, node: &Node) {
-    if data.alignment_forced {
-        return;
+    if !data.direction_forced {
+        data.rtl = first_strong_rtl(node) == Some(true);
     }
 
-    data.alignment = if is_rtl_text(&extract_text(node)) {
-        Some(ChildAlignment::Right)
-    } else {
-        None
-    };
+    if !data.alignment_forced {
+        data.alignment = data.rtl.then_some(ChildAlignment::Right);
+    }
 }
 
-/// Returns true when the first strong character in `text` belongs to a
-/// right-to-left script.
-fn is_rtl_text(text: &str) -> bool {
-    text.chars().find_map(|c| match c {
-        '\u{200F}' | '\u{061C}' => Some(true), // RLM, ALM
-        '\u{200E}' => Some(false),            // LRM
-        _ if is_rtl_char(c) => Some(true),
-        _ if c.is_alphabetic() => Some(false),
-        _ => None,
-    }) == Some(true)
+/// Direction of the first strong character under `node`: `Some(true)` for
+/// RTL, `Some(false)` for LTR, `None` if there is none.
+///
+/// Walks the tree and stops at the first strong character, without building
+/// the block's text, since this runs for every block on every redraw.
+fn first_strong_rtl(node: &Node) -> Option<bool> {
+    let mut isolate_depth = 0;
+    first_strong_rtl_in(node, &mut isolate_depth)
+}
+
+fn first_strong_rtl_in(node: &Node, isolate_depth: &mut usize) -> Option<bool> {
+    for child in node.children.borrow().iter() {
+        let found = match &child.data {
+            NodeData::Text { contents } => strong_direction(&contents.borrow(), isolate_depth),
+            NodeData::Element { name, attrs, .. } => {
+                // Same exclusions as HTML `dir="auto"`: these don't count
+                // towards their parent's direction.
+                let skip = matches!(&*name.local, "bdi" | "script" | "style" | "textarea")
+                    || get_attr(&attrs.borrow(), "dir").is_some();
+                if skip {
+                    None
+                } else {
+                    first_strong_rtl_in(child, isolate_depth)
+                }
+            }
+            _ => None,
+        };
+
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// Finds the first strong character in `text`, skipping text inside
+/// directional isolates (Unicode bidi rule P2). `isolate_depth` carries over
+/// between text nodes, since an isolate can span several of them.
+fn strong_direction(text: &str, isolate_depth: &mut usize) -> Option<bool> {
+    for c in text.chars() {
+        match c {
+            '\u{2066}' | '\u{2067}' | '\u{2068}' => *isolate_depth += 1, // LRI, RLI, FSI
+            '\u{2069}' => *isolate_depth = isolate_depth.saturating_sub(1), // PDI
+            _ if *isolate_depth > 0 => {}
+            '\u{200F}' | '\u{061C}' => return Some(true), // RLM, ALM
+            '\u{200E}' => return Some(false),             // LRM
+            _ if is_rtl_char(c) => return Some(true),
+            _ if c.is_alphabetic() => return Some(false),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn is_rtl_char(c: char) -> bool {
@@ -764,7 +820,15 @@ fn is_rtl_char(c: char) -> bool {
             | 0xFB1D..=0xFB4F // Hebrew presentation forms
             | 0xFB50..=0xFDFF // Arabic presentation forms A
             | 0xFE70..=0xFEFF // Arabic presentation forms B
+            | 0x10800..=0x10FFF // Historic and minority RTL scripts (Hanifi Rohingya, Yezidi, Garay...)
+            | 0x1E800..=0x1EFFF // Mende Kikakui, Adlam, Arabic math letters
         )
+}
+
+/// Whether this piece of an inline row is plain text (or nothing), as opposed
+/// to a widget such as a checkbox or an image.
+fn is_text_span<M, T>(span: &RenderedSpan<'_, M, T>) -> bool {
+    matches!(span, RenderedSpan::Spans(_) | RenderedSpan::None)
 }
 
 fn get_attr_num(attrs: &[html5ever::Attribute], attr_name: &str) -> Option<f32> {
