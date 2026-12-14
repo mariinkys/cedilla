@@ -6,7 +6,10 @@ use cosmic::{
 };
 use merman::svg::{CssOverridePolicy, SvgOutputPolicy, SvgPipelinePreset, export::RasterOptions};
 use merman::theme::{Appearance, BuiltinPreset, Color, ThemeSelection};
-use merman::{OperationControl, PngRequest, RenderOutput, RenderRequest, Renderer, SvgRequest};
+use merman::{
+    OperationControl, OutlinedSvgRequest, PngRequest, RenderOutput, RenderRequest, Renderer,
+    SvgRequest,
+};
 
 use crate::{MarkWidget, renderer::ValidTheme, structs::RenderedSpan};
 
@@ -108,6 +111,41 @@ pub fn render_mermaid_png(
     let plan = png.plan();
     let width = plan.width_px as f32 / plan.effective_scale as f32;
     Ok((png.into_bytes(), width))
+}
+
+/// Renders a Mermaid diagram to an SVG with every label converted to paths,
+/// so it embeds in a PDF as vectors without depending on fonts.
+/// Uses the light preset with its own (white) background, so edge labels get their
+/// backing boxes on the white page.
+pub fn render_mermaid_svg(source: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let theme = ThemeSelection::preset(THEME_DESIGN, Some(Appearance::Light));
+
+    let policy = SvgOutputPolicy {
+        preset: SvgPipelinePreset::ResvgSafe,
+        css_override_policy: CssOverridePolicy::StripExistingImportant,
+        ..SvgOutputPolicy::default()
+    };
+
+    let output = Renderer::new().render(
+        RenderRequest::outlined_svg(
+            source,
+            OperationControl::new(),
+            OutlinedSvgRequest {
+                svg: SvgRequest {
+                    pipeline: Some(policy.pipeline()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .with_native_theme(theme),
+    )?;
+
+    let RenderOutput::OutlinedSvg(Some(svg)) = output else {
+        return Err("no mermaid diagram detected".into());
+    };
+
+    Ok(svg.into_svg())
 }
 
 fn render_mermaid(source: &str, is_dark: bool) -> Result<Rendered, Box<dyn std::error::Error>> {

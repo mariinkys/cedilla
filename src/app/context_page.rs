@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0
 
-use cosmic::{Task, app::context_drawer};
+use cosmic::{
+    Task,
+    widget::{ContextDrawer, about, context_drawer},
+};
 
 use crate::{
     app::{AppModel, Message},
@@ -19,34 +22,30 @@ pub enum ContextPage {
 
 impl ContextPage {
     /// Display the [`ContextPage`]
-    pub fn display<'a>(
-        &self,
-        app_model: &'a AppModel,
-    ) -> Option<context_drawer::ContextDrawer<'a, Message>> {
-        Some(match &self {
-            ContextPage::About => context_drawer::about(
-                &app_model.about,
-                |s| Message::LaunchUrl(s.to_string()),
+    pub fn display<'a>(&self, app_model: &'a AppModel) -> ContextDrawer<'a, Message> {
+        match &self {
+            ContextPage::About => context_drawer(
+                about(&app_model.about, |s| Message::LaunchUrl(s.to_string())),
                 Message::ToggleContextPage(ContextPage::About),
             )
             .title(fl!("about")),
-            ContextPage::Settings => context_drawer::context_drawer(
+            ContextPage::Settings => context_drawer(
                 app_model.settings(),
                 Message::ToggleContextPage(ContextPage::Settings),
             )
             .title(fl!("settings")),
-        })
+        }
     }
 
     /// Toggle the current context page
     pub fn toggle_context_page(&self, state: &mut AppModel) -> Task<cosmic::Action<Message>> {
         if &state.context_page == self {
             // Close the context drawer if the toggled context page is the same.
-            state.core.window.show_context = !state.core.window.show_context;
+            state.core.toggle_show_context();
         } else {
             // Open the context drawer to display the requested context page.
             state.context_page = *self;
-            state.core.window.show_context = true;
+            state.core.set_show_context(true);
         }
         Task::none()
     }

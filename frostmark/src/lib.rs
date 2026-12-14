@@ -5,6 +5,7 @@
 
 #![allow(clippy::collapsible_if)]
 
+mod pdf;
 mod renderer;
 mod state;
 mod structs;
@@ -16,6 +17,7 @@ pub use state::MarkState;
 pub use structs::{ImageInfo, MarkWidget, RubyMode, UpdateMsg};
 pub use style::Style;
 
-// not very clean but the easies way to get pdf export working for mermaid too
-pub use renderer::mermaid::render_mermaid_png;
+// PDF export (used by cedilla's src/app/core/utils/pdf.rs)
+pub use pdf::{render_typst_pdf, typst_compiles};
+pub use renderer::mermaid::render_mermaid_svg;
 pub use renderer::typst::render_typst_png;
