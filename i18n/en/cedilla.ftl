@@ -52,6 +52,7 @@ last-file = Open the last file when the app starts
 yes = Yes
 no = No
 scrollbar-sync = Sync Preview and Editor scrollbars
+auto-hide-scrollbars = Hide Preview and Editor scrollbars when idle
 pdf-exporting = PDF Exporting
 gotenberg-url = Set the Gotenberg server URL
 apply = Apply

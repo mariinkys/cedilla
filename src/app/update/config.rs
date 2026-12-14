@@ -86,6 +86,20 @@ impl AppModel {
                 }
                 Ok(())
             }),
+            ConfigInput::AutoHideScrollbars(state) => {
+                let saved = self.apply_config(|config, handler| {
+                    if let Some(h) = handler {
+                        config
+                            .set_auto_hide_scrollbars(h, state)
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        config.auto_hide_scrollbars = state;
+                    }
+                    Ok(())
+                });
+                // Show the scrollbars now, with auto-hide on this also starts the idle timer.
+                Task::batch([saved, self.handle_scroll_activity()])
+            }
             ConfigInput::UpdateTextSize(new_size) => {
                 let size = new_size as i32;
                 self.apply_config(|config, handler| {

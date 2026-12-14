@@ -92,6 +92,18 @@ impl AppModel {
         source_id: widget::Id,
         viewport: scrollable::Viewport,
     ) -> Task<cosmic::Action<Message>> {
+        // Any scroll keeps the editor/preview scrollbars on screen for a moment.
+        let activity = self.handle_scroll_activity();
+        let sync = self.sync_scroll(source_id, viewport);
+        Task::batch([activity, sync])
+    }
+
+    /// Mirrors the editor and preview scroll positions when sync is enabled.
+    fn sync_scroll(
+        &mut self,
+        source_id: widget::Id,
+        viewport: scrollable::Viewport,
+    ) -> Task<cosmic::Action<Message>> {
         let State::Ready { editor, .. } = &mut self.state else {
             return Task::none();
         };
