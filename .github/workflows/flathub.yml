@@ -1,0 +1,87 @@
+name: Update Flathub
+
+# Opens a pull request on flathub/dev.mariinkys.Cedilla when a release is
+# published: it points the manifest at the release tag and commit and copies
+# the release's cargo-sources.json.
+
+on:
+  release:
+    types: [published]
+  # Re-run for an existing release from the Actions tab
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to send to Flathub (e.g. 0.1.16)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  flathub:
+    name: Open pull request on Flathub
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      MANIFEST: dev.mariinkys.Cedilla.json
+
+    steps:
+      - name: Check out the release
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          path: source
+
+      - name: Check the version was bumped
+        working-directory: source
+        run: |
+          if ! grep -q "^version = \"$TAG\"" Cargo.toml; then
+            echo "::error::Cargo.toml version is not $TAG"
+            exit 1
+          fi
+          if ! grep -q "<release version=\"$TAG\"" resources/app.metainfo.xml; then
+            echo "::error::resources/app.metainfo.xml has no <release version=\"$TAG\"> entry"
+            exit 1
+          fi
+
+      - name: Find the release commit
+        id: release
+        working-directory: source
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the Flathub repo
+        uses: actions/checkout@v4
+        with:
+          repository: flathub/dev.mariinkys.Cedilla
+          token: ${{ secrets.FLATHUB_TOKEN }}
+          path: flathub
+
+      - name: Update the manifest and cargo sources
+        working-directory: flathub
+        env:
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          cp ../source/cargo-sources.json cargo-sources.json
+
+          # sed keeps the manifest's formatting; jq then checks the result.
+          sed -i -E \
+            -e "s/(\"tag\": \")[^\"]*\"/\1${TAG}\"/" \
+            -e "s/(\"commit\": \")[^\"]*\"/\1${COMMIT}\"/" \
+            "$MANIFEST"
+          jq -e --arg tag "$TAG" --arg commit "$COMMIT" '
+            [.modules[] | select(.name == "cedilla") | .sources[] | objects | select(.type == "git")]
+            | length == 1 and .[0].tag == $tag and .[0].commit == $commit
+          ' "$MANIFEST" > /dev/null
+
+          git diff --stat
+
+      - name: Open the pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          path: flathub
+          token: ${{ secrets.FLATHUB_TOKEN }}
+          branch: update_${{ env.TAG }}
+          commit-message: "feat: update ${{ env.TAG }}"
+          title: "feat: update ${{ env.TAG }}"
+          body: |
+            Update to [${{ env.TAG }}](https://github.com/${{ github.repository }}/releases/tag/${{ env.TAG }}).
