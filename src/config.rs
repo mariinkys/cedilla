@@ -26,6 +26,7 @@ pub struct CedillaConfig {
     pub open_last_file: BoolState,
     pub last_open_file: Option<PathBuf>,
     pub scrollbar_sync: BoolState,
+    pub auto_hide_scrollbars: BoolState,
     pub text_size: i32,
     pub light_highlighter_theme: CedillaHighlighterTheme,
     pub dark_highlighter_theme: CedillaHighlighterTheme,
@@ -54,6 +55,7 @@ impl Default for CedillaConfig {
             open_last_file: BoolState::default(),
             last_open_file: None,
             scrollbar_sync: BoolState::default(),
+            auto_hide_scrollbars: BoolState::Yes,
             text_size: 16,
             light_highlighter_theme: CedillaHighlighterTheme::from(
                 cosmic::iced::highlighter::Theme::InspiredGitHub,
@@ -236,6 +238,8 @@ pub enum ConfigInput {
     OpenLastFile(BoolState),
     /// Update if the user wants the editor and preview scrollbars to be in sync
     ScrollbarSync(BoolState),
+    /// Update if the editor and preview scrollbars hide when idle
+    AutoHideScrollbars(BoolState),
     /// Update the editor and preview text size
     UpdateTextSize(u16),
     /// Update the highlighter theme for light app themes

@@ -48,9 +48,10 @@ const NAVBAR_MAX_WIDTH: u16 = 480;
 const SCROLLBAR_WIDTH: f32 = 8.0;
 /// How long the scrollbars stay visible after the last scroll.
 const SCROLLBAR_HIDE_DELAY: std::time::Duration = std::time::Duration::from_millis(1200);
-/// Interval between the frames of the scrollbar fade-out.
+/// Interval between the frames of the scrollbar hide animation.
 const SCROLLBAR_FADE_STEP: std::time::Duration = std::time::Duration::from_millis(16);
-/// How much of the scrollbar thumb disappears on each fade-out frame.
+/// How many points narrower the scrollbar gets on each hide-animation frame
+/// (it shrinks to nothing rather than fading in opacity).
 const SCROLLBAR_FADE_AMOUNT: f32 = 0.5;
 
 /// The application model stores app-specific state used to describe its interface and
@@ -120,19 +121,28 @@ struct SidebarResize {
 struct Scrollbars {
     /// Scrollbar thumb width: [`SCROLLBAR_WIDTH`] when shown, `0.0` when hidden
     width: f32,
-    /// Bumped on every interaction so timers from older interactions do nothing
+    /// Bumped on every interaction so hide-animation frames from older
+    /// interactions do nothing
     generation: u64,
-    /// Whether a fade-out animation is running
+    /// Whether the hide animation (the thumb shrinking away) is running
     fading: bool,
+    /// When the editor/preview was last scrolled or hovered
+    last_activity: std::time::Instant,
+    /// Whether an idle timer is already pending, so scrolling doesn't start a
+    /// new one on every event
+    timer_running: bool,
 }
 
-impl Default for Scrollbars {
-    fn default() -> Self {
+impl Scrollbars {
+    fn new(auto_hide: bool) -> Self {
         Self {
-            // Hidden until the pointer enters the editor/preview or they scroll.
-            width: 0.0,
+            // With auto-hide on, hidden until the pointer enters the
+            // editor/preview or they scroll.
+            width: if auto_hide { 0.0 } else { SCROLLBAR_WIDTH },
             generation: 0,
             fading: false,
+            last_activity: std::time::Instant::now(),
+            timer_running: false,
         }
     }
 }
@@ -268,9 +278,9 @@ pub enum Message {
 
     /// The editor or preview was scrolled/hovered: show the scrollbars again
     ScrollActivity,
-    /// Hide the scrollbars after the idle delay (stale generations are ignored)
-    ScrollbarIdle(u64),
-    /// One frame of the scrollbar fade-out (stale generations are ignored)
+    /// The idle timer elapsed: hide the scrollbars if nothing happened since
+    ScrollbarIdle,
+    /// One frame of the scrollbar hide animation (stale generations are ignored)
     ScrollbarFade(u64),
 
     /// Update the HTML renderer state
@@ -355,6 +365,8 @@ impl cosmic::Application for AppModel {
             .developers([("mariinkys", "kysdev.owjga@aleeas.com")])
             .comments("\"Pop Icons\" by System76 is licensed under CC-SA-4.0");
 
+        let auto_hide_scrollbars = flags.config.auto_hide_scrollbars == BoolState::Yes;
+
         let font = if let Some(ref name) = flags.config.selected_font_family {
             let static_name: &'static str = Box::leak(name.clone().into_boxed_str());
             Font {
@@ -395,7 +407,7 @@ impl cosmic::Application for AppModel {
             expanded_folders: HashSet::new(),
             sidebar_resize: None,
             sidebar_handle_hovered: false,
-            scrollbars: Scrollbars::default(),
+            scrollbars: Scrollbars::new(auto_hide_scrollbars),
             preview_generation: 0,
             state: State::Loading,
         };
@@ -766,8 +778,8 @@ impl cosmic::Application for AppModel {
         // While dragging the sidebar edge, keep following the cursor even when it
         // leaves the (narrow) handle.
         if self.sidebar_resize.is_some() {
-            subscriptions.push(cosmic::iced::event::listen_with(|event, _status, _| {
-                match event {
+            subscriptions.push(cosmic::iced::event::listen_with(
+                |event, _status, _| match event {
                     Event::Mouse(cosmic::iced::core::mouse::Event::CursorMoved { position }) => {
                         Some(Message::SidebarCursorMoved(position.x))
                     }
@@ -775,8 +787,8 @@ impl cosmic::Application for AppModel {
                         cosmic::iced::core::mouse::Button::Left,
                     )) => Some(Message::SidebarResizeEnd),
                     _ => None,
-                }
-            }));
+                },
+            ));
         }
 
         Subscription::batch(subscriptions)
@@ -858,7 +870,7 @@ impl cosmic::Application for AppModel {
 
             // Auto-hiding scrollbars
             Message::ScrollActivity => self.handle_scroll_activity(),
-            Message::ScrollbarIdle(generation) => self.handle_scrollbar_idle(generation),
+            Message::ScrollbarIdle => self.handle_scrollbar_idle(),
             Message::ScrollbarFade(generation) => self.handle_scrollbar_fade(generation),
 
             // Config
@@ -915,6 +927,9 @@ impl AppModel {
         cosmic::widget::mouse_area(hit_area)
             .interaction(cosmic::iced::core::mouse::Interaction::ResizingHorizontally)
             .on_press(Message::SidebarResizeStart)
+            // Ends a quick click even if the release came before the global
+            // listener in `subscription()` was set up. Ending twice is harmless.
+            .on_release(Message::SidebarResizeEnd)
             .on_enter(Message::SidebarHandleHovered(true))
             .on_exit(Message::SidebarHandleHovered(false))
             .into()
@@ -1078,6 +1093,19 @@ impl AppModel {
                             Some(self.config.scrollbar_sync.to_index()),
                             |index| {
                                 Message::ConfigInput(ConfigInput::ScrollbarSync(
+                                    BoolState::from_index(index),
+                                ))
+                            },
+                        ),
+                    ),
+                )
+                .add(
+                    widget::settings::item::builder(fl!("auto-hide-scrollbars")).control(
+                        widget::dropdown(
+                            BoolState::all_labels(),
+                            Some(self.config.auto_hide_scrollbars.to_index()),
+                            |index| {
+                                Message::ConfigInput(ConfigInput::AutoHideScrollbars(
                                     BoolState::from_index(index),
                                 ))
                             },
@@ -1301,7 +1329,8 @@ fn cedilla_main_view<'a>(
             };
 
             // Bring the scrollbars back while the pointer moves over the pane.
-            let pane_content = scroll_activity_area(pane_content, scrollbar_width < SCROLLBAR_WIDTH);
+            let pane_content =
+                scroll_activity_area(pane_content, scrollbar_width < SCROLLBAR_WIDTH);
 
             pane_grid::Content::new(pane_content)
                 .title_bar(pane_grid::TitleBar::new(create_title(icon_name, title)).padding(3.))

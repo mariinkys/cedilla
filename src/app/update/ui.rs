@@ -6,10 +6,19 @@ use crate::app::{
     AppModel, Message, NAVBAR_MAX_WIDTH, NAVBAR_MIN_WIDTH, SCROLLBAR_FADE_AMOUNT,
     SCROLLBAR_FADE_STEP, SCROLLBAR_HIDE_DELAY, SCROLLBAR_WIDTH, SidebarResize,
 };
+use crate::config::BoolState;
 use crate::fl;
 use cosmic::iced::core::keyboard::{Key, Modifiers};
 use cosmic::widget::ToastId;
 use cosmic::{iced, prelude::*, surface};
+use std::time::{Duration, Instant};
+
+/// Sends [`Message::ScrollbarIdle`] after `delay`
+fn scrollbar_idle_timer(delay: Duration) -> Task<cosmic::Action<Message>> {
+    Task::perform(tokio::time::sleep(delay), |()| {
+        cosmic::action::app(Message::ScrollbarIdle)
+    })
+}
 
 impl AppModel {
     pub fn handle_sidebar_resize_start(&mut self) -> Task<cosmic::Action<Message>> {
@@ -71,39 +80,57 @@ impl AppModel {
         Task::none()
     }
 
-    pub fn handle_sidebar_handle_hovered(&mut self, hovered: bool) -> Task<cosmic::Action<Message>> {
+    pub fn handle_sidebar_handle_hovered(
+        &mut self,
+        hovered: bool,
+    ) -> Task<cosmic::Action<Message>> {
         self.sidebar_handle_hovered = hovered;
         Task::none()
     }
 
-    /// Shows the editor/preview scrollbars and restarts their idle timer.
+    /// Shows the editor/preview scrollbars and, with auto-hide on, makes sure
+    /// an idle timer is pending
     pub fn handle_scroll_activity(&mut self) -> Task<cosmic::Action<Message>> {
+        let auto_hide = self.config.auto_hide_scrollbars == BoolState::Yes;
         let scrollbars = &mut self.scrollbars;
+        // Stops any running hide animation
         scrollbars.generation = scrollbars.generation.wrapping_add(1);
         scrollbars.width = SCROLLBAR_WIDTH;
         scrollbars.fading = false;
-        let generation = scrollbars.generation;
+        scrollbars.last_activity = Instant::now();
 
-        Task::perform(
-            async move {
-                tokio::time::sleep(SCROLLBAR_HIDE_DELAY).await;
-                generation
-            },
-            |generation| cosmic::action::app(Message::ScrollbarIdle(generation)),
-        )
+        // Only one timer at a time: when it fires it checks `last_activity`
+        // and re-arms itself for the remaining time if needed
+        if !auto_hide || scrollbars.timer_running {
+            return Task::none();
+        }
+        scrollbars.timer_running = true;
+        scrollbar_idle_timer(SCROLLBAR_HIDE_DELAY)
     }
 
-    /// Starts fading the scrollbars out once the idle delay has elapsed.
-    pub fn handle_scrollbar_idle(&mut self, generation: u64) -> Task<cosmic::Action<Message>> {
-        if generation != self.scrollbars.generation || self.scrollbars.width <= 0.0 {
+    /// Starts hiding the scrollbars once they've been idle for the full delay
+    pub fn handle_scrollbar_idle(&mut self) -> Task<cosmic::Action<Message>> {
+        let auto_hide = self.config.auto_hide_scrollbars == BoolState::Yes;
+        let scrollbars = &mut self.scrollbars;
+        scrollbars.timer_running = false;
+
+        if !auto_hide || scrollbars.width <= 0.0 {
             return Task::none();
         }
 
-        self.scrollbars.fading = true;
+        let idle_for = scrollbars.last_activity.elapsed();
+        if idle_for < SCROLLBAR_HIDE_DELAY {
+            // There was activity after this timer started: wait out the rest
+            scrollbars.timer_running = true;
+            return scrollbar_idle_timer(SCROLLBAR_HIDE_DELAY - idle_for);
+        }
+
+        scrollbars.fading = true;
+        let generation = scrollbars.generation;
         self.scrollbar_fade_step(generation)
     }
 
-    /// Advances the scrollbar fade-out by one frame.
+    /// Advances the scrollbar hide animation by one frame.
     pub fn handle_scrollbar_fade(&mut self, generation: u64) -> Task<cosmic::Action<Message>> {
         self.scrollbar_fade_step(generation)
     }
