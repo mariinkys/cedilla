@@ -1,8 +1,9 @@
 name: Update Flathub
 
 # Opens a pull request on flathub/dev.mariinkys.Cedilla when a release is
-# published: it points the manifest at the release tag and commit and copies
-# the release's cargo-sources.json.
+# published. The manifest and cargo-sources.json in this repo are the source of
+# truth: both are copied from the release tag, and the manifest's local source
+# ("type": "dir") is swapped for the release's git tag and commit.
 
 on:
   release:
@@ -63,11 +64,15 @@ jobs:
         run: |
           cp ../source/cargo-sources.json cargo-sources.json
 
-          # sed keeps the manifest's formatting; jq then checks the result.
-          sed -i -E \
-            -e "s/(\"tag\": \")[^\"]*\"/\1${TAG}\"/" \
-            -e "s/(\"commit\": \")[^\"]*\"/\1${COMMIT}\"/" \
-            "$MANIFEST"
+          jq --arg tag "$TAG" --arg commit "$COMMIT" '
+            (.modules[] | select(.name == "cedilla") | .sources) |= map(
+              if type == "object" and .type == "dir" then
+                {type: "git", url: "https://github.com/mariinkys/cedilla.git", tag: $tag, commit: $commit}
+              else . end
+            )
+          ' "../source/$MANIFEST" > "$MANIFEST"
+
+          # Make sure exactly one git source with this tag and commit came out.
           jq -e --arg tag "$TAG" --arg commit "$COMMIT" '
             [.modules[] | select(.name == "cedilla") | .sources[] | objects | select(.type == "git")]
             | length == 1 and .[0].tag == $tag and .[0].commit == $commit
