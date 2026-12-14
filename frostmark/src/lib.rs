@@ -20,4 +20,5 @@ pub use style::Style;
 // PDF export (used by cedilla's src/app/core/utils/pdf.rs)
 pub use pdf::{render_typst_pdf, typst_compiles};
 pub use renderer::mermaid::render_mermaid_svg;
+pub use renderer::strong_direction;
 pub use renderer::typst::render_typst_png;

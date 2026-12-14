@@ -34,6 +34,15 @@ static HTML_ATTR_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r#"(?i)\b([a-z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap()
 });
 
+/// Matches block-level HTML tags (opening or closing), which start a new
+/// paragraph with its own text direction inside an HTML block.
+static HTML_BLOCK_TAG_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)^</?(p|div|h[1-6]|li|ul|ol|blockquote|center|section|article|header|footer|table|tr|td|th|details|summary|pre|dl|dt|dd)\b",
+    )
+    .unwrap()
+});
+
 /// Placeholder for footnote references, swapped for `#footnote[...]` once all
 /// definitions (usually at the end of the document) have been converted.
 const FOOTNOTE_MARK: char = '\u{E000}';
@@ -91,8 +100,12 @@ fn preamble(title: &str) -> String {
             #set page(paper: "a4", margin: 2cm, numbering: "1")
             #set text(size: 11pt)
             #show link: set text(fill: rgb("#1a5fb4"))
+            #show raw: set text(dir: ltr)
             #show raw.where(block: true): block.with(fill: luma(245), inset: 8pt, radius: 3pt, width: 100%)
-            #show quote.where(block: true): it => block(stroke: (left: 2pt + luma(180)), inset: (left: 10pt, y: 4pt), it.body)
+            #show quote.where(block: true): it => context {{
+                let side = if text.dir == rtl {{ "right" }} else {{ "left" }}
+                block(stroke: ((side): 2pt + luma(180)), inset: ((side): 10pt, y: 4pt), it.body)
+            }}
             #set table(stroke: 0.5pt + luma(180), inset: 6pt)
             #show table.cell.where(y: 0): strong
         "##,
@@ -192,6 +205,24 @@ fn img_attrs(tag: &str) -> Option<(String, String)> {
     src.map(|src| (src, alt))
 }
 
+/// The `dir` attribute of an HTML tag: `Some(Some(true))` for `rtl`,
+/// `Some(Some(false))` for `ltr`, `Some(None)` for `auto` and `None` if the tag
+/// has none.
+fn html_dir_attr(tag: &str) -> Option<Option<bool>> {
+    HTML_ATTR_RE.captures_iter(tag).find_map(|cap| {
+        if !cap[1].eq_ignore_ascii_case("dir") {
+            return None;
+        }
+        let value = cap.get(2).or(cap.get(3)).or(cap.get(4))?.as_str();
+        match value.to_ascii_lowercase().as_str() {
+            "rtl" => Some(Some(true)),
+            "ltr" => Some(Some(false)),
+            "auto" => Some(None),
+            _ => None,
+        }
+    })
+}
+
 fn decode_entities(text: &str) -> String {
     text.replace("&nbsp;", "\u{A0}")
         .replace("&lt;", "<")
@@ -226,6 +257,17 @@ enum Block {
     Mermaid,
 }
 
+/// A block whose text direction is worked out from its first strong
+/// character, like HTML `dir="auto"` and the preview do.
+struct DirFrame {
+    /// Position in `out` where the block's markup starts
+    start: usize,
+    /// `Some(true)` once the block is known to be right-to-left
+    rtl: Option<bool>,
+    /// Unicode isolate nesting, carried across text events
+    isolate_depth: usize,
+}
+
 struct Converter {
     out: String,
     /// Loaded images by URL; moved into `files` the first time they are used.
@@ -243,6 +285,17 @@ struct Converter {
     footnote_bodies: Vec<Option<String>>,
     /// (footnote id, position in `out` where its definition starts)
     footnote_def: Option<(usize, usize)>,
+    /// Blocks whose direction is being detected, innermost last
+    dirs: Vec<DirFrame>,
+    /// How many lists we are inside. A list takes one direction for all of
+    /// its items (as in the preview), so nothing inside it is detected again.
+    list_depth: usize,
+    /// Whether the current HTML block has a direction frame
+    html_frame: bool,
+    /// `dir` attributes of the open block-level HTML tags (see
+    /// [`html_dir_attr`]). Kept across HTML blocks, so Markdown between
+    /// `<div dir="rtl">` and `</div>` gets that direction too.
+    html_dirs: Vec<Option<Option<bool>>>,
 }
 
 impl Converter {
@@ -258,6 +311,10 @@ impl Converter {
             footnote_ids: HashMap::new(),
             footnote_bodies: Vec::new(),
             footnote_def: None,
+            dirs: Vec::new(),
+            list_depth: 0,
+            html_frame: false,
+            html_dirs: Vec::new(),
         }
     }
 
@@ -286,7 +343,44 @@ impl Converter {
         path
     }
 
+    /// Starts a block whose direction is detected from its text. Inside a
+    /// list it does nothing: the list's direction applies.
+    fn open_dir(&mut self) -> bool {
+        if self.list_depth > 0 {
+            return false;
+        }
+        // The nearest open HTML tag with a `dir` attribute sets the direction;
+        // with none (or `dir="auto"`) it is detected from the text.
+        let explicit = self.html_dirs.iter().rev().find_map(|d| *d).flatten();
+        self.dirs.push(DirFrame {
+            start: self.out.len(),
+            rtl: explicit,
+            isolate_depth: 0,
+        });
+        true
+    }
+
+    /// Ends the innermost block, wrapping it in `#text(dir: rtl)[...]` if its
+    /// first strong character is right-to-left. Typst doesn't detect the
+    /// direction itself: it takes it from `lang`, which defaults to English.
+    fn close_dir(&mut self) {
+        if let Some(frame) = self.dirs.pop()
+            && frame.rtl == Some(true)
+        {
+            self.out.insert_str(frame.start, "#text(dir: rtl)[");
+            self.out.push(']');
+        }
+    }
+
+    /// Feeds text to the open blocks whose direction isn't known yet.
+    fn observe_dir(&mut self, text: &str) {
+        for frame in self.dirs.iter_mut().filter(|f| f.rtl.is_none()) {
+            frame.rtl = frostmark::strong_direction(text, &mut frame.isolate_depth);
+        }
+    }
+
     fn text(&mut self, text: &str) {
+        self.observe_dir(text);
         self.out.push('#');
         self.out.push_str(&lit(text));
         // Ends the expression, so following markup can't be parsed as part of it.
@@ -329,7 +423,9 @@ impl Converter {
     }
 
     /// Raw HTML: `<img>`, `<br>` and `<hr>` are kept, other tags dropped (their text is kept).
-    fn html(&mut self, html: &str) {
+    /// In HTML blocks, block-level tags also start a new paragraph, with the
+    /// direction from their `dir` attribute or else from their text.
+    fn html(&mut self, html: &str, block: bool) {
         let mut last = 0;
         for token in HTML_TOKEN_RE.find_iter(html) {
             self.html_text(&html[last..token.start()]);
@@ -344,9 +440,30 @@ impl Converter {
             } else if lower.starts_with("<hr") {
                 self.out
                     .push_str("\n#line(length: 100%, stroke: 0.5pt + luma(180))\n");
+            } else if block && HTML_BLOCK_TAG_RE.is_match(tag) {
+                self.html_block_tag(tag);
             }
         }
         self.html_text(&html[last..]);
+    }
+
+    /// A block-level tag inside an HTML block: ends the current paragraph and
+    /// starts a new one, whose direction `open_dir` works out.
+    fn html_block_tag(&mut self, tag: &str) {
+        if tag.starts_with("</") {
+            self.html_dirs.pop();
+        } else {
+            self.html_dirs.push(html_dir_attr(tag));
+        }
+
+        if !self.html_frame {
+            self.out.push_str("\n\n");
+            return;
+        }
+
+        self.close_dir();
+        self.out.push_str("\n\n");
+        self.open_dir();
     }
 
     fn html_text(&mut self, text: &str) {
@@ -383,7 +500,10 @@ impl Converter {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
             Event::Text(text) => self.text(&text),
-            Event::Code(code) => self.out.push_str(&format!("#raw({});", lit(&code))),
+            Event::Code(code) => {
+                self.observe_dir(&code);
+                self.out.push_str(&format!("#raw({});", lit(&code)));
+            }
             Event::SoftBreak => self.out.push_str("#\" \";"),
             Event::HardBreak => self.out.push_str("#linebreak();"),
             Event::Rule => self
@@ -395,7 +515,8 @@ impl Converter {
                 self.out
                     .push_str(&format!("{FOOTNOTE_MARK}{id}{FOOTNOTE_MARK}"));
             }
-            Event::Html(html) | Event::InlineHtml(html) => self.html(&html),
+            Event::Html(html) => self.html(&html, true),
+            Event::InlineHtml(html) => self.html(&html, false),
             _ => {}
         }
     }
@@ -411,9 +532,19 @@ impl Converter {
                     HeadingLevel::H5 => 5,
                     HeadingLevel::H6 => 6,
                 };
+                self.open_dir();
                 self.out.push_str(&format!("\n#heading(level: {level})["));
             }
-            Tag::BlockQuote(_) => self.out.push_str("\n#quote(block: true)["),
+            Tag::BlockQuote(_) => {
+                self.open_dir();
+                self.out.push_str("\n#quote(block: true)[");
+            }
+            Tag::Paragraph => {
+                self.open_dir();
+            }
+            Tag::HtmlBlock => {
+                self.html_frame = self.open_dir();
+            }
             Tag::CodeBlock(kind) => {
                 let lang = match kind {
                     CodeBlockKind::Fenced(info) => {
@@ -428,8 +559,16 @@ impl Converter {
                     _ => Block::Code(lang),
                 });
             }
-            Tag::List(Some(start)) => self.out.push_str(&format!("\n#enum(start: {start}, ")),
-            Tag::List(None) => self.out.push_str("\n#list("),
+            Tag::List(start) => {
+                // The whole list (nested lists included) gets the direction
+                // of its first strong character.
+                self.open_dir();
+                self.list_depth += 1;
+                match start {
+                    Some(start) => self.out.push_str(&format!("\n#enum(start: {start}, ")),
+                    None => self.out.push_str("\n#list("),
+                }
+            }
             Tag::Item => self.out.push('['),
             Tag::Table(alignments) => {
                 let align: Vec<&str> = alignments
@@ -437,7 +576,9 @@ impl Converter {
                     .map(|a| match a {
                         Alignment::Center => "center",
                         Alignment::Right => "right",
-                        Alignment::Left | Alignment::None => "left",
+                        Alignment::Left => "left",
+                        // `start` follows each cell's own direction.
+                        Alignment::None => "start",
                     })
                     .collect();
                 self.out.push_str(&format!(
@@ -447,7 +588,12 @@ impl Converter {
                 ));
             }
             Tag::TableHead => self.out.push_str("table.header("),
-            Tag::TableCell => self.out.push('['),
+            Tag::TableCell => {
+                // Columns keep their left-to-right order, as in the preview;
+                // each cell gets its own direction.
+                self.out.push('[');
+                self.open_dir();
+            }
             Tag::Emphasis => self.out.push_str("#emph["),
             Tag::Strong => self.out.push_str("#strong["),
             Tag::Strikethrough => self.out.push_str("#strike["),
@@ -470,8 +616,25 @@ impl Converter {
 
     fn end(&mut self, tag: TagEnd) {
         match tag {
-            TagEnd::Paragraph | TagEnd::HtmlBlock => self.out.push_str("\n\n"),
-            TagEnd::Heading(_) | TagEnd::BlockQuote(_) => self.out.push_str("]\n"),
+            TagEnd::Paragraph => {
+                if self.list_depth == 0 {
+                    self.close_dir();
+                }
+                self.out.push_str("\n\n");
+            }
+            TagEnd::HtmlBlock => {
+                if self.html_frame {
+                    self.close_dir();
+                }
+                self.html_frame = false;
+                self.out.push_str("\n\n");
+            }
+            TagEnd::Heading(_) | TagEnd::BlockQuote(_) => {
+                self.out.push_str("]\n");
+                if self.list_depth == 0 {
+                    self.close_dir();
+                }
+            }
             TagEnd::CodeBlock => {
                 let source = std::mem::take(&mut self.buf);
                 match self.block.take() {
@@ -481,8 +644,21 @@ impl Converter {
                     None => {}
                 }
             }
-            TagEnd::List(_) | TagEnd::Table => self.out.push_str(")\n"),
-            TagEnd::Item | TagEnd::TableCell => self.out.push_str("],"),
+            TagEnd::List(_) => {
+                self.out.push_str(")\n");
+                self.list_depth -= 1;
+                if self.list_depth == 0 {
+                    self.close_dir();
+                }
+            }
+            TagEnd::Table => self.out.push_str(")\n"),
+            TagEnd::Item => self.out.push_str("],"),
+            TagEnd::TableCell => {
+                if self.list_depth == 0 {
+                    self.close_dir();
+                }
+                self.out.push_str("],");
+            }
             TagEnd::TableHead => self.out.push_str("),"),
             TagEnd::Emphasis
             | TagEnd::Strong

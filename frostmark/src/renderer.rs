@@ -786,7 +786,11 @@ fn first_strong_rtl_in(node: &Node, isolate_depth: &mut usize) -> Option<bool> {
 /// Finds the first strong character in `text`, skipping text inside
 /// directional isolates (Unicode bidi rule P2). `isolate_depth` carries over
 /// between text nodes, since an isolate can span several of them.
-fn strong_direction(text: &str, isolate_depth: &mut usize) -> Option<bool> {
+///
+/// Returns `Some(true)` for right-to-left, `Some(false)` for left-to-right and
+/// `None` if `text` has no strong character. Also used by the PDF export, so
+/// both pick the same direction for a block.
+pub fn strong_direction(text: &str, isolate_depth: &mut usize) -> Option<bool> {
     for c in text.chars() {
         match c {
             '\u{2066}' | '\u{2067}' | '\u{2068}' => *isolate_depth += 1, // LRI, RLI, FSI
