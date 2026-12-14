@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "cedilla"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "anywho",
  "dirs 7.0.0",

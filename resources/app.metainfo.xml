@@ -154,6 +154,19 @@
   </keywords>
 
   <releases>
+    <release version="0.1.16" date="2026-12-14">
+        <description>
+            <p>PDF exporting now works locally, no Gotenberg server needed</p>
+            <p>Added animated GIF support to the preview pane</p>
+            <p
+                >Added right-to-left text support to the preview pane and PDF exports (thanks to Moe5M)</p>
+            <p
+                >The sidebar can now be resized by dragging its edge (thanks to Moe5M)</p>
+            <p
+                >Scrollbars now hide automatically when idle, this can be disabled in settings (thanks to Moe5M)</p>
+            <p>Updated dependencies</p>
+        </description>
+    </release>
     <release version="0.1.15" date="2026-12-05">
         <description>
             <p
