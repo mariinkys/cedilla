@@ -12,7 +12,6 @@ use crate::app::dialogs::{DialogPage, DialogState};
 use crate::config::{AppTheme, BoolState, CONFIG_VERSION, CedillaConfig, ConfigInput, ShowState};
 use crate::key_binds::key_binds;
 use crate::{fl, icons};
-use cosmic::app::context_drawer;
 use cosmic::cosmic_config::Update;
 use cosmic::cosmic_theme::{self, ThemeMode};
 use cosmic::iced::core::keyboard::{Key, Modifiers};
@@ -82,8 +81,6 @@ pub struct AppModel {
     expanded_folders: HashSet<PathBuf>,
     /// Bumped on every debounced preview refresh request; only the latest one re-renders
     preview_generation: u64,
-    /// Gotenberg client, needed for Pdf exporting
-    gotenberg_client: gotenberg_pdf::Client,
     /// Application State
     state: State,
 }
@@ -290,8 +287,6 @@ impl cosmic::Application for AppModel {
             .developers([("mariinkys", "kysdev.owjga@aleeas.com")])
             .comments("\"Pop Icons\" by System76 is licensed under CC-SA-4.0");
 
-        let gotenberg_url = flags.config.gotenberg_url.clone();
-
         let font = if let Some(ref name) = flags.config.selected_font_family {
             let static_name: &'static str = Box::leak(name.clone().into_boxed_str());
             Font {
@@ -331,7 +326,6 @@ impl cosmic::Application for AppModel {
             selected_nav_path: None,
             expanded_folders: HashSet::new(),
             preview_generation: 0,
-            gotenberg_client: gotenberg_pdf::Client::new(&gotenberg_url),
             state: State::Loading,
         };
 
@@ -409,15 +403,11 @@ impl cosmic::Application for AppModel {
         vec![container(preview_button).into()]
     }
 
-    fn nav_bar(&self) -> Option<Element<'_, cosmic::action::Action<Message>>> {
-        if !self.core().nav_bar_active() {
-            return None;
-        }
-
-        let nav_model = self.nav_model()?;
-
+    fn nav_bar(&self) -> Element<'_, cosmic::action::Action<Message>> {
         // if no valid items exist, render nothing
-        nav_model.iter().next()?;
+        let Some(nav_model) = self.nav_model().filter(|m| m.iter().next().is_some()) else {
+            return widget::space().into();
+        };
 
         let cosmic::cosmic_theme::Spacing {
             space_none,
@@ -444,13 +434,11 @@ impl cosmic::Application for AppModel {
             nav = nav.width(Length::Fixed(280.)); // remove if it ever get's fixed (needed right now in iced-rebase branch)
         }
 
-        Some(
-            nav.apply(widget::scrollable)
-                .apply(widget::container)
-                .height(Length::Fill)
-                .class(theme::Container::custom(nav_bar::nav_bar_style))
-                .into(),
-        )
+        nav.apply(widget::scrollable)
+            .apply(widget::container)
+            .height(Length::Fill)
+            .class(theme::Container::custom(nav_bar::nav_bar_style))
+            .into()
     }
 
     fn nav_model(&self) -> Option<&nav_bar::Model> {
@@ -592,12 +580,8 @@ impl cosmic::Application for AppModel {
         dialog_page.display(&self.dialog_state)
     }
 
-    /// Display a context drawer if the context page is requested.
-    fn context_drawer(&self) -> Option<context_drawer::ContextDrawer<'_, Self::Message>> {
-        if !self.core.window.show_context {
-            return None;
-        }
-
+    /// Display the requested context page in the context drawer.
+    fn context_drawer(&self) -> widget::ContextDrawer<'_, Self::Message> {
         self.context_page.display(self)
     }
 
@@ -950,28 +934,6 @@ impl AppModel {
                         ),
                     ),
                 )
-                .add(
-                    cosmic::widget::column::with_children(vec![
-                        column![
-                            text::body(fl!("pdf-exporting")),
-                            text::caption(fl!("gotenberg-url"))
-                        ]
-                        .into(),
-                        text_input(fl!("gotenberg-url"), &self.config.gotenberg_url)
-                            .on_input(|v| Message::ConfigInput(ConfigInput::GotenbergUrlInput(v)))
-                            .into(),
-                        row![
-                            button::text(fl!("more-info")).on_press(Message::LaunchUrl(
-                                String::from("https://gotenberg.dev/")
-                            )),
-                            horizontal(),
-                            button::suggested(fl!("apply"))
-                                .on_press(Message::ConfigInput(ConfigInput::GotenbergUrlSave))
-                        ]
-                        .into(),
-                    ])
-                    .spacing(cosmic::theme::spacing().space_xxs),
-                )
                 .into(),
             widget::settings::section()
                 .title(fl!("view"))
@@ -1235,11 +1197,8 @@ fn cedilla_main_view<'a>(
                 button::icon(icons::get_handle("helperbar/rule-symbolic", 18))
                     .on_press(Message::ApplyFormatting(utils::SelectionAction::Rule)),
                 horizontal(),
-                button::icon(icons::get_handle("helperbar/pdf-symbolic", 18)).on_press_maybe(
-                    app_config
-                        .is_gotenberg_configured()
-                        .then_some(Message::ExportPDF)
-                )
+                button::icon(icons::get_handle("helperbar/pdf-symbolic", 18))
+                    .on_press(Message::ExportPDF)
             ]
             .padding(spacing.space_xxs)
             .spacing(spacing.space_xxs),
