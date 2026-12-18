@@ -968,8 +968,8 @@ impl AppModel {
             .config
             .selected_font_family
             .as_ref()
-            .and_then(|name| self.system_fonts.iter().position(|f| f == name))
-            .map(|i| i + 1) // offset by 1 because "Default" is at index 0
+            .and_then(|name| self.system_fonts.iter().skip(1).position(|f| f == name))
+            .map(|i| i + 1) // re-add the "Default font" entry that skip(1) dropped
             .unwrap_or(0);
 
         widget::settings::view_column(vec![
@@ -1013,7 +1013,7 @@ impl AppModel {
                                 if index == 0 {
                                     Message::ConfigInput(ConfigInput::ResetFont)
                                 } else {
-                                    Message::ConfigInput(ConfigInput::UpdateFont(index - 1))
+                                    Message::ConfigInput(ConfigInput::UpdateFont(index))
                                 }
                             }),
                             widget::tooltip(
