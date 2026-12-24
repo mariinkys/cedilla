@@ -920,8 +920,7 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> From<MarkWidget<'a, M, T>> for 
             content,
             value.state.version,
             color,
-            selectable.on_focus,
-            selectable.on_auto_scroll,
+            selectable.on_event,
         )
         .into()
     }

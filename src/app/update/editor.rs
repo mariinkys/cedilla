@@ -115,6 +115,47 @@ impl AppModel {
         self.apply_formatting_to_selection(action)
     }
 
+    pub fn handle_cut(&mut self) -> Task<cosmic::Action<Message>> {
+        // Without a selection this would delete the next character
+        let Some(text) = self.editor_selection() else {
+            return Task::none();
+        };
+
+        let delete = text_editor::Action::Edit(text_editor::Edit::Delete);
+        Task::batch([
+            self.handle_copy_to_clipboard(text),
+            self.handle_edit(delete),
+            focus_editor(),
+        ])
+    }
+
+    pub fn handle_copy(&mut self) -> Task<cosmic::Action<Message>> {
+        let Some(text) = self.editor_selection() else {
+            return Task::none();
+        };
+
+        Task::batch([self.handle_copy_to_clipboard(text), focus_editor()])
+    }
+
+    fn editor_selection(&self) -> Option<String> {
+        match &self.state {
+            State::Ready { editor, .. } => editor.content.selection(),
+            _ => None,
+        }
+    }
+
+    pub fn handle_paste(&mut self) -> Task<cosmic::Action<Message>> {
+        Task::batch([self.handle_smart_paste(), focus_editor()])
+    }
+
+    pub fn handle_select_all(&mut self) -> Task<cosmic::Action<Message>> {
+        Task::batch([
+            self.handle_edit(text_editor::Action::SelectAll),
+            self.clear_preview_selection(),
+            focus_editor(),
+        ])
+    }
+
     /// Ctrl+P / menu action: paste an image from the clipboard.
     pub fn handle_paste_image(&mut self) -> Task<cosmic::Action<Message>> {
         read_clipboard(PasteMode::ImageOnly)
@@ -563,6 +604,11 @@ fn task_marker_column(line: &str) -> Option<usize> {
         && chars.get(i + 3).is_none_or(|c| c.is_whitespace());
 
     is_task.then_some(i + 1)
+}
+
+/// After using its context menu, the user can keep typing in the editor.
+fn focus_editor() -> Task<cosmic::Action<Message>> {
+    text_editor::focus(text_editor_id())
 }
 
 /// Reads the clipboard through the window's own clipboard.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0
 
-use crate::app::app_menu::MenuAction;
+use crate::app::app_menu::{MenuAction, editor_context_menu, preview_context_menu};
 use crate::app::context_page::ContextPage;
 use crate::app::core::editor::EditorState;
 use crate::app::core::preview::{MarkdownPreview, PreviewImage};
@@ -30,7 +30,7 @@ use std::any::TypeId;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use widgets::{TextEditor, text_editor};
+use widgets::{SelectionEvent, TextEditor, text_editor};
 
 pub mod app_menu;
 mod context_page;
@@ -266,10 +266,8 @@ pub enum Message {
     ClipboardText(PasteMode, Option<String>),
     /// A checkbox in the preview was clicked (index in the document, new value)
     ToggleCheckbox(usize, bool),
-    /// The text of the preview was clicked: take the keyboard focus from the editor
-    FocusPreview,
-    /// Scroll the preview by some distance, while selecting text past its edges
-    ScrollPreview(f32),
+    /// Something happened while selecting text in the preview
+    PreviewSelection(SelectionEvent),
 
     /// Mouse pressed on the sidebar edge
     SidebarResizeStart,
@@ -850,8 +848,7 @@ impl cosmic::Application for AppModel {
             Message::Undo => self.handle_undo(),
             Message::Redo => self.handle_redo(),
             Message::EnsureCursorVisible => self.handle_ensure_cursor_visible(),
-            Message::FocusPreview => self.handle_focus_preview(),
-            Message::ScrollPreview(distance) => self.handle_scroll_preview(distance),
+            Message::PreviewSelection(event) => self.handle_preview_selection(event),
             Message::RefreshPreview(generation) => self.handle_refresh_preview(generation),
 
             Message::Search(action) => self.handle_search(action),
@@ -1257,6 +1254,8 @@ fn cedilla_main_view<'a>(
         .align_y(Alignment::Center)
     };
 
+    let editor_has_selection = editor.content.cursor().selection.is_some();
+
     let main_content: Element<'a, Message> = if matches!(preview_state, PreviewState::Hidden) {
         // Editor only view
         container(column![
@@ -1264,7 +1263,10 @@ fn cedilla_main_view<'a>(
                 .padding(3.)
                 .width(Length::Fill)
                 .class(theme::Container::Card),
-            scroll_activity_area(create_editor().into(), scrollbar_width < SCROLLBAR_WIDTH)
+            editor_context_menu(
+                scroll_activity_area(create_editor().into(), scrollbar_width < SCROLLBAR_WIDTH),
+                editor_has_selection,
+            )
         ])
         .width(Length::Fill)
         .height(Length::Fill)
@@ -1299,11 +1301,7 @@ fn cedilla_main_view<'a>(
                             .on_clicking_link(Message::LaunchUrl)
                             .on_copying_code(Message::CopyToClipboard)
                             .on_toggling_checkbox(Message::ToggleCheckbox)
-                            .selectable(
-                                preview_text_id(),
-                                Message::FocusPreview,
-                                Message::ScrollPreview,
-                            )
+                            .selectable(preview_text_id(), Message::PreviewSelection)
                             .style(frostmark::Style {
                                 selection_color: Some(selection_color),
                                 ..Default::default()
@@ -1363,6 +1361,11 @@ fn cedilla_main_view<'a>(
             // Bring the scrollbars back while the pointer moves over the pane.
             let pane_content =
                 scroll_activity_area(pane_content, scrollbar_width < SCROLLBAR_WIDTH);
+
+            let pane_content = match content {
+                PaneContent::Editor => editor_context_menu(pane_content, editor_has_selection),
+                PaneContent::Preview => preview_context_menu(pane_content, preview.has_selection),
+            };
 
             pane_grid::Content::new(pane_content)
                 .title_bar(pane_grid::TitleBar::new(create_title(icon_name, title)).padding(3.))

@@ -16,7 +16,7 @@ use cosmic::iced::advanced::text::paragraph::Paragraph as _;
 use cosmic::iced::advanced::text::{
     Alignment, Ellipsize, LineHeight, Renderer as _, Shaping, Text, Wrapping,
 };
-use cosmic::iced::advanced::widget::operation::Focusable;
+use cosmic::iced::advanced::widget::operation::{Focusable, Outcome};
 use cosmic::iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use cosmic::iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, clipboard, layout, mouse, overlay, renderer, text,
@@ -266,6 +266,120 @@ impl<F: FnMut(usize, Rectangle, &mut Block) + Send> Operation for ForEachBlock<F
     }
 }
 
+/// What happens in a [`SelectionArea`], for the app to react to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SelectionEvent {
+    /// The area was clicked. The app should focus it, so that other widgets
+    /// stop reacting to the keyboard.
+    Focused,
+    /// There is some text selected now, or there isn't any more.
+    Changed { has_selection: bool },
+    /// A selection is being dragged past the top or bottom edge of the visible
+    /// area. The app should scroll by this distance.
+    AutoScroll(f32),
+}
+
+/// Something an operation asks the [`SelectionArea`] to do.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Request {
+    SelectAll,
+    Clear,
+}
+
+/// Selects all the text of the [`SelectionArea`] with the given id.
+pub fn select_all(id: Id) -> impl Operation<SelectionEvent> {
+    SendRequest {
+        id,
+        request: Request::SelectAll,
+    }
+}
+
+/// Clears the selection of the [`SelectionArea`] with the given id.
+pub fn clear(id: Id) -> impl Operation<SelectionEvent> {
+    SendRequest {
+        id,
+        request: Request::Clear,
+    }
+}
+
+struct SendRequest {
+    id: Id,
+    request: Request,
+}
+
+impl Operation<SelectionEvent> for SendRequest {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<SelectionEvent>)) {
+        operate(self);
+    }
+
+    fn custom(&mut self, id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
+        if id == Some(&self.id)
+            && let Some(state) = state.downcast_mut::<State>()
+        {
+            state.request = Some(self.request);
+        }
+    }
+
+    fn finish(&self) -> Outcome<SelectionEvent> {
+        Outcome::Some(SelectionEvent::Changed {
+            has_selection: self.request == Request::SelectAll,
+        })
+    }
+}
+
+/// Produces the selected text, or nothing if there isn't any.
+pub fn selected_text() -> impl Operation<String> {
+    SelectedText::default()
+}
+
+/// Joins the selected text of every block: one line per block, except for
+/// blocks that are side by side (e.g. table cells), which are separated by a space.
+#[derive(Default)]
+struct SelectedText {
+    text: String,
+    previous: Option<Rectangle>,
+}
+
+impl SelectedText {
+    fn push(&mut self, bounds: Rectangle, block: &Block) {
+        let Some(text) = block.selected_text() else {
+            return;
+        };
+
+        if let Some(previous) = self.previous.replace(bounds) {
+            let same_row =
+                bounds.y < previous.y + previous.height && previous.y < bounds.y + bounds.height;
+            if !same_row {
+                self.text.push('\n');
+            } else if !self.text.ends_with(' ') {
+                // List markers already end with a space
+                self.text.push(' ');
+            }
+        }
+        self.text.push_str(&text);
+    }
+}
+
+impl Operation<String> for SelectedText {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<String>)) {
+        operate(self);
+    }
+
+    fn custom(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+        if let Some(block) = state.downcast_ref::<Block>() {
+            self.push(bounds, block);
+        }
+    }
+
+    fn finish(&self) -> Outcome<String> {
+        if self.text.is_empty() {
+            Outcome::None
+        } else {
+            Outcome::Some(self.text.clone())
+        }
+    }
+}
+
 /// Lets the user select and copy the [`SelectableRich`](crate::SelectableRich)
 /// texts and [`CodeBlock`](crate::CodeBlock)s inside `content`.
 pub struct SelectionArea<'a, Message, Theme> {
@@ -273,31 +387,25 @@ pub struct SelectionArea<'a, Message, Theme> {
     content: Element<'a, Message, Theme>,
     version: u64,
     color: Color,
-    on_focus: Message,
-    on_auto_scroll: Box<dyn Fn(f32) -> Message + 'a>,
+    on_event: Box<dyn Fn(SelectionEvent) -> Message + 'a>,
 }
 
 impl<'a, Message, Theme> SelectionArea<'a, Message, Theme> {
     /// - `version` identifies the document shown: the selection is dropped when it changes.
-    /// - `on_focus` is published when the area is clicked. The app should respond by
-    ///   focusing `id`, so that other widgets stop reacting to the keyboard.
-    /// - `on_auto_scroll` is published while a selection is dragged past the top or
-    ///   bottom edge of the visible area. The app should scroll by that distance.
+    /// - `on_event` is called with every [`SelectionEvent`].
     pub fn new(
         id: Id,
         content: impl Into<Element<'a, Message, Theme>>,
         version: u64,
         color: Color,
-        on_focus: Message,
-        on_auto_scroll: impl Fn(f32) -> Message + 'a,
+        on_event: impl Fn(SelectionEvent) -> Message + 'a,
     ) -> Self {
         Self {
             id,
             content: content.into(),
             version,
             color,
-            on_focus,
-            on_auto_scroll: Box::new(on_auto_scroll),
+            on_event: Box::new(on_event),
         }
     }
 
@@ -343,17 +451,17 @@ impl<'a, Message, Theme> SelectionArea<'a, Message, Theme> {
     }
 
     /// Changes the selection and tells every text which part of it to draw.
-    fn select(
+    /// Returns whether it was different.
+    fn apply(
         &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
         renderer: &cosmic::Renderer,
-        shell: &mut Shell<'_, Message>,
         selection: Option<Selection>,
-    ) {
+    ) -> bool {
         let state = tree.state.downcast_mut::<State>();
         if state.selection == selection {
-            return;
+            return false;
         }
         state.selection = selection;
 
@@ -363,7 +471,28 @@ impl<'a, Message, Theme> SelectionArea<'a, Message, Theme> {
                 .and_then(|selection| selection.range_in(index, block.end()))
                 .map(|range| (range, color));
         });
+        true
+    }
+
+    /// Changes the selection, redraws it and lets the app know.
+    fn select(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &cosmic::Renderer,
+        shell: &mut Shell<'_, Message>,
+        selection: Option<Selection>,
+    ) {
+        let had_selection = tree.state.downcast_ref::<State>().has_selection();
+        if !self.apply(tree, layout, renderer, selection) {
+            return;
+        }
         shell.request_redraw();
+
+        let has_selection = tree.state.downcast_ref::<State>().has_selection();
+        if has_selection != had_selection {
+            shell.publish((self.on_event)(SelectionEvent::Changed { has_selection }));
+        }
     }
 
     /// Extends the selection to the mouse, if it's being dragged.
@@ -424,17 +553,18 @@ impl<'a, Message, Theme> SelectionArea<'a, Message, Theme> {
         let step = outside * AUTO_SCROLL_SPEED * elapsed.as_secs_f32();
 
         state.last_auto_scroll = Some(now);
-        shell.publish((self.on_auto_scroll)(step.clamp(-up, down)));
+        let step = step.clamp(-up, down);
+        shell.publish((self.on_event)(SelectionEvent::AutoScroll(step)));
         shell.request_redraw_at(now + AUTO_SCROLL_INTERVAL);
     }
 
-    fn select_all(
+    /// A selection with all the text, or `None` if there isn't any.
+    fn everything(
         &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
         renderer: &cosmic::Renderer,
-        shell: &mut Shell<'_, Message>,
-    ) {
+    ) -> Option<Selection> {
         let mut end = None;
         self.for_each_block(tree, layout, renderer, |block, _, state| {
             end = Some(Position {
@@ -443,14 +573,13 @@ impl<'a, Message, Theme> SelectionArea<'a, Message, Theme> {
             });
         });
 
-        let selection = end.map(|head| Selection {
+        end.map(|head| Selection {
             anchor: Position {
                 block: 0,
                 text: TextPosition { line: 0, byte: 0 },
             },
             head,
-        });
-        self.select(tree, layout, renderer, shell, selection);
+        })
     }
 
     /// Selects the word around `position`.
@@ -480,39 +609,6 @@ impl<'a, Message, Theme> SelectionArea<'a, Message, Theme> {
         };
         self.select(tree, layout, renderer, shell, Some(selection));
     }
-
-    /// The selected text: one line per block, except for blocks that are side
-    /// by side (e.g. table cells), which are separated by a space.
-    fn selected_text(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &cosmic::Renderer,
-    ) -> String {
-        let mut result = String::new();
-        let mut previous: Option<Rectangle> = None;
-
-        self.for_each_block(tree, layout, renderer, |_, bounds, block| {
-            let Some(text) = block.selected_text() else {
-                return;
-            };
-
-            if let Some(previous) = previous {
-                let same_row = bounds.y < previous.y + previous.height
-                    && previous.y < bounds.y + bounds.height;
-                if !same_row {
-                    result.push('\n');
-                } else if !result.ends_with(' ') {
-                    // List markers already end with a space
-                    result.push(' ');
-                }
-            }
-            result.push_str(&text);
-            previous = Some(bounds);
-        });
-
-        result
-    }
 }
 
 #[derive(Default)]
@@ -523,6 +619,14 @@ struct State {
     is_focused: bool,
     last_click: Option<mouse::Click>,
     last_auto_scroll: Option<Instant>,
+    request: Option<Request>,
+}
+
+impl State {
+    fn has_selection(&self) -> bool {
+        self.selection
+            .is_some_and(|selection| selection.anchor != selection.head)
+    }
 }
 
 impl Focusable for State {
@@ -585,6 +689,18 @@ impl<Message: Clone, Theme> Widget<Message, Theme, cosmic::Renderer>
     ) {
         let state = tree.state.downcast_mut::<State>();
         operation.focusable(Some(&self.id), layout.bounds(), state);
+        operation.custom(Some(&self.id), layout.bounds(), state);
+
+        match state.request.take() {
+            Some(Request::SelectAll) => {
+                let all = self.everything(tree, layout, renderer);
+                self.apply(tree, layout, renderer, all);
+            }
+            Some(Request::Clear) => {
+                self.apply(tree, layout, renderer, None);
+            }
+            None => {}
+        }
 
         self.content
             .as_widget_mut()
@@ -638,7 +754,7 @@ impl<Message: Clone, Theme> Widget<Message, Theme, cosmic::Renderer>
                 };
 
                 state.is_focused = true;
-                shell.publish(self.on_focus.clone());
+                shell.publish((self.on_event)(SelectionEvent::Focused));
 
                 let click = mouse::Click::new(point, mouse::Button::Left, state.last_click);
                 state.last_click = Some(click);
@@ -688,14 +804,18 @@ impl<Message: Clone, Theme> Widget<Message, Theme, cosmic::Renderer>
             {
                 match key.to_latin(*physical_key) {
                     Some('c') => {
-                        let text = self.selected_text(tree, layout, renderer);
-                        if !text.is_empty() {
-                            clipboard.write(clipboard::Kind::Standard, text);
+                        let mut selected = SelectedText::default();
+                        self.for_each_block(tree, layout, renderer, |_, bounds, block| {
+                            selected.push(bounds, block);
+                        });
+                        if !selected.text.is_empty() {
+                            clipboard.write(clipboard::Kind::Standard, selected.text);
                             shell.capture_event();
                         }
                     }
                     Some('a') => {
-                        self.select_all(tree, layout, renderer, shell);
+                        let all = self.everything(tree, layout, renderer);
+                        self.select(tree, layout, renderer, shell, all);
                         shell.capture_event();
                     }
                     _ => {}

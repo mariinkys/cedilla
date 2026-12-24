@@ -11,23 +11,28 @@ use cosmic::iced::advanced::widget::{
     Id, Operation,
     operation::focusable,
     operation::scrollable::{self, AbsoluteOffset},
+    operation::{self, Outcome},
 };
 use cosmic::iced::keyboard::{self, Key, Location, Modifiers, key};
 use cosmic::iced::mouse::{self, Button, Cursor, ScrollDelta};
 use cosmic::iced::runtime::user_interface::{Cache, UserInterface};
 use cosmic::iced::time::{Duration, Instant};
-use cosmic::iced::{Element, Event, Font, Length, Pixels, Point, Rectangle, Size, widget, window};
+use cosmic::iced::{
+    Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Vector, widget, window,
+};
+use cosmic::widget::menu;
 use frostmark::{MarkState, MarkWidget};
+use widgets::{CloseMenuOnScroll, SelectionEvent, selection};
 
 const SIZE: Size = Size::new(400.0, 300.0);
 
 #[derive(Debug, Clone, PartialEq)]
 enum Message {
-    Focus,
+    Selection(SelectionEvent),
+    MenuCopy,
     Link(String),
     Checkbox(usize, bool),
     CopyCode(String),
-    Scroll(f32),
 }
 
 #[derive(Default)]
@@ -51,8 +56,11 @@ impl Operation for Blocks {
         operate(self);
     }
 
-    fn custom(&mut self, _id: Option<&Id>, bounds: Rectangle, _state: &mut dyn Any) {
-        self.0.push(bounds);
+    fn custom(&mut self, id: Option<&Id>, bounds: Rectangle, _state: &mut dyn Any) {
+        // The selection area is visited too, but it has an id
+        if id.is_none() {
+            self.0.push(bounds);
+        }
     }
 }
 
@@ -92,12 +100,16 @@ impl Preview {
             .on_clicking_link(Message::Link)
             .on_toggling_checkbox(Message::Checkbox)
             .on_copying_code(Message::CopyCode)
-            .selectable(Id::new("text"), Message::Focus, Message::Scroll)
+            .selectable(Id::new("text"), Message::Selection)
             .into();
         let root = widget::scrollable(content)
             .id(Id::new("scroll"))
             .width(Length::Fill)
             .height(Length::Fill);
+        let copy = cosmic::widget::menu::menu_button(vec![widget::text("Copy").into()])
+            .on_press(Message::MenuCopy);
+        let items = vec![menu::Tree::from(cosmic::Element::from(copy))];
+        let root = CloseMenuOnScroll::new(cosmic::widget::context_menu(root, Some(items)));
 
         let cache = std::mem::take(&mut self.cache);
         let mut ui = UserInterface::build(root, SIZE, cache, &mut self.renderer);
@@ -151,6 +163,22 @@ impl Preview {
         }));
     }
 
+    /// Right-clicks at `position` and returns where the first item of the menu is.
+    fn open_menu(&mut self, position: Point) -> Point {
+        self.move_to(position);
+        for event in [
+            mouse::Event::ButtonPressed(Button::Right),
+            mouse::Event::ButtonReleased(Button::Right),
+        ] {
+            self.send(Event::Mouse(event));
+        }
+        // The menu is set up when it's drawn for the first time
+        self.wait(0.1);
+        self.messages.clear();
+
+        position + Vector::new(30.0, 20.0)
+    }
+
     /// Presses Ctrl+C and returns what it copied, if anything.
     fn copy(&mut self) -> Option<String> {
         self.clipboard.0 = None;
@@ -169,7 +197,7 @@ impl Preview {
             self.send(Event::Window(window::Event::RedrawRequested(now)));
 
             for message in std::mem::take(&mut self.messages) {
-                if let Message::Scroll(y) = message {
+                if let Message::Selection(SelectionEvent::AutoScroll(y)) = message {
                     scrolled += y;
                     let offset = AbsoluteOffset { x: 0.0, y };
                     self.operate(&mut scrollable::scroll_by(Id::new("scroll"), offset));
@@ -182,6 +210,15 @@ impl Preview {
 
     fn operate(&mut self, operation: &mut dyn Operation) {
         self.with_ui(|ui, renderer, _, _| ui.operate(renderer, operation));
+    }
+
+    /// Runs an operation that produces something.
+    fn ask<T: 'static>(&mut self, mut operation: impl Operation<T>) -> Option<T> {
+        self.operate(&mut operation::black_box(&mut operation));
+        match operation.finish() {
+            Outcome::Some(value) => Some(value),
+            _ => None,
+        }
     }
 
     fn blocks(&mut self) -> Vec<Rectangle> {
@@ -394,7 +431,15 @@ async fn selection_ends_with_the_document_or_the_focus() {
     let blocks = preview.blocks();
 
     preview.drag(start(blocks[0]), end(blocks[1]));
-    assert_eq!(preview.messages, [Message::Focus]);
+    assert_eq!(
+        preview.messages,
+        [
+            Message::Selection(SelectionEvent::Focused),
+            Message::Selection(SelectionEvent::Changed {
+                has_selection: true
+            }),
+        ]
+    );
     assert!(preview.copy().is_some());
 
     // Something else, like the editor, takes the focus
@@ -408,4 +453,63 @@ async fn selection_ends_with_the_document_or_the_focus() {
     // The user edits the document
     preview.document = MarkState::with_html_and_markdown("one\n\nother");
     assert_eq!(preview.copy(), None);
+    assert_eq!(
+        preview.messages.last(),
+        Some(&Message::Selection(SelectionEvent::Changed {
+            has_selection: false
+        }))
+    );
+}
+
+#[tokio::test]
+async fn the_app_can_control_the_selection() {
+    let mut preview = Preview::new("one\n\n- two").await;
+    assert_eq!(preview.ask(selection::selected_text()), None);
+
+    preview.ask(selection::select_all(Id::new("other")));
+    assert_eq!(preview.ask(selection::selected_text()), None);
+
+    preview.ask(selection::select_all(Id::new("text")));
+    let text = preview.ask(selection::selected_text());
+    assert_eq!(text.as_deref(), Some("one\n- two"));
+
+    preview.ask(selection::clear(Id::new("text")));
+    assert_eq!(preview.ask(selection::selected_text()), None);
+}
+
+#[tokio::test]
+async fn scrolling_closes_the_context_menu() {
+    let mut preview = Preview::new("one\n\ntwo").await;
+    let blocks = preview.blocks();
+    preview.drag(start(blocks[0]), end(blocks[1]));
+
+    let item = preview.open_menu(start(blocks[1]));
+    preview.send(Event::Mouse(mouse::Event::WheelScrolled {
+        delta: ScrollDelta::Pixels { x: 0.0, y: -10.0 },
+    }));
+    preview.wait(0.1);
+
+    // The selection is still there
+    let text = preview.ask(selection::selected_text());
+    assert_eq!(text.as_deref(), Some("one\ntwo"));
+
+    preview.move_to(item);
+    preview.press();
+    preview.release();
+    assert!(!preview.messages.contains(&Message::MenuCopy));
+}
+
+#[tokio::test]
+async fn using_the_context_menu_keeps_the_selection() {
+    let mut preview = Preview::new("one\n\ntwo").await;
+    let blocks = preview.blocks();
+    preview.drag(start(blocks[0]), end(blocks[1]));
+
+    let item = preview.open_menu(start(blocks[1]));
+    preview.move_to(item);
+    preview.press();
+    preview.release();
+    assert_eq!(preview.messages, [Message::MenuCopy]);
+    let text = preview.ask(selection::selected_text());
+    assert_eq!(text.as_deref(), Some("one\ntwo"));
 }

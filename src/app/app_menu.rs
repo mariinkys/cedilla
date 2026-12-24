@@ -4,6 +4,7 @@ use crate::{app::Message, fl};
 use cosmic::widget::menu::{self, ItemHeight, ItemWidth, KeyBind};
 use cosmic::{Apply, Element};
 use std::collections::HashMap;
+use widgets::CloseMenuOnScroll;
 
 /// Represents a Action that executes after clicking on the application Menu
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,6 +31,18 @@ pub enum MenuAction {
     Redo,
     /// Paste image from clipboard
     PasteImage,
+    /// Cut the text selected in the editor
+    Cut,
+    /// Copy the text selected in the editor
+    Copy,
+    /// Paste text or an image into the editor
+    Paste,
+    /// Select all the text of the editor
+    SelectAll,
+    /// Copy the text selected in the preview
+    PreviewCopy,
+    /// Select all the text of the preview
+    PreviewSelectAll,
     /// Search
     Search,
     /// Close the current open popup dialog
@@ -52,6 +65,12 @@ impl menu::action::MenuAction for MenuAction {
             MenuAction::Undo => Message::MenuAction(MenuAction::Undo),
             MenuAction::Redo => Message::MenuAction(MenuAction::Redo),
             MenuAction::PasteImage => Message::MenuAction(MenuAction::PasteImage),
+            MenuAction::Cut => Message::MenuAction(MenuAction::Cut),
+            MenuAction::Copy => Message::MenuAction(MenuAction::Copy),
+            MenuAction::Paste => Message::MenuAction(MenuAction::Paste),
+            MenuAction::SelectAll => Message::MenuAction(MenuAction::SelectAll),
+            MenuAction::PreviewCopy => Message::MenuAction(MenuAction::PreviewCopy),
+            MenuAction::PreviewSelectAll => Message::MenuAction(MenuAction::PreviewSelectAll),
             MenuAction::Search => Message::MenuAction(MenuAction::Search),
             MenuAction::CloseCurrentDialog => Message::MenuAction(MenuAction::CloseCurrentDialog),
         }
@@ -101,4 +120,55 @@ pub fn menu_bar<'a>(key_binds: &HashMap<KeyBind, MenuAction>) -> Element<'a, Mes
     .item_width(ItemWidth::Uniform(270))
     .spacing(4.0)
     .into()
+}
+
+/// Adds the right-click menu of the editor to `content`.
+pub fn editor_context_menu(
+    content: Element<'_, Message>,
+    has_selection: bool,
+) -> Element<'_, Message> {
+    context_menu(
+        content,
+        vec![
+            item(fl!("cut"), MenuAction::Cut, has_selection),
+            item(fl!("copy"), MenuAction::Copy, has_selection),
+            item(fl!("paste"), MenuAction::Paste, true),
+            item(fl!("select-all"), MenuAction::SelectAll, true),
+        ],
+    )
+}
+
+/// Adds the right-click menu of the preview to `content`.
+pub fn preview_context_menu(
+    content: Element<'_, Message>,
+    has_selection: bool,
+) -> Element<'_, Message> {
+    context_menu(
+        content,
+        vec![
+            item(fl!("copy"), MenuAction::PreviewCopy, has_selection),
+            item(fl!("select-all"), MenuAction::PreviewSelectAll, true),
+        ],
+    )
+}
+
+fn context_menu(
+    content: Element<'_, Message>,
+    items: Vec<menu::Item<MenuAction, String>>,
+) -> Element<'_, Message> {
+    let menu = cosmic::widget::context_menu(content, Some(menu::items(&HashMap::new(), items)))
+        // Lets the menu open as a popup window on Wayland
+        .on_surface_action(Message::Surface);
+
+    CloseMenuOnScroll::new(menu).into()
+}
+
+/// Items that can't be used are disabled instead of hidden, because menus
+/// whose number of items changes can crash the app.
+fn item(label: String, action: MenuAction, enabled: bool) -> menu::Item<MenuAction, String> {
+    if enabled {
+        menu::Item::Button(label, None, action)
+    } else {
+        menu::Item::ButtonDisabled(label, None, action)
+    }
 }

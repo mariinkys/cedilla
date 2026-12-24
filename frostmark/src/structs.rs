@@ -9,6 +9,7 @@ use bitflags::bitflags;
 use cosmic::iced::{Element, Font, Length, advanced::widget::Id, widget};
 
 use crate::state::MarkState;
+use widgets::SelectionEvent;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ChildData {
@@ -101,8 +102,7 @@ pub(crate) type FStyleLinkButton<T> =
 /// See [`MarkWidget::selectable`].
 pub(crate) struct Selectable<M> {
     pub(crate) id: Id,
-    pub(crate) on_focus: M,
-    pub(crate) on_auto_scroll: Box<dyn Fn(f32) -> M>,
+    pub(crate) on_event: Box<dyn Fn(SelectionEvent) -> M>,
 }
 
 /// The widget to be constructed every frame.
@@ -436,22 +436,14 @@ impl<'a, M: 'a, T: 'a> MarkWidget<'a, M, T> {
 
     /// Lets the user select text with the mouse and copy it with Ctrl+C.
     ///
-    /// `on_focus` is published when the text is clicked. The app should respond
-    /// by focusing `id`, so that other widgets stop reacting to the keyboard.
-    ///
-    /// `on_auto_scroll` is published while a selection is dragged past the top or
-    /// bottom edge of the visible area. The app should scroll by that distance.
+    /// `on_event` is called with every [`SelectionEvent`], see there how the app
+    /// should react. To select, clear or read the selection from the app, use the
+    /// operations in `widgets::selection`.
     #[must_use]
-    pub fn selectable(
-        mut self,
-        id: Id,
-        on_focus: M,
-        on_auto_scroll: impl Fn(f32) -> M + 'static,
-    ) -> Self {
+    pub fn selectable(mut self, id: Id, on_event: impl Fn(SelectionEvent) -> M + 'static) -> Self {
         self.selectable = Some(Selectable {
             id,
-            on_focus,
-            on_auto_scroll: Box::new(on_auto_scroll),
+            on_event: Box::new(on_event),
         });
         self
     }

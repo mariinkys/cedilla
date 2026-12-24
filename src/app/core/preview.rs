@@ -22,6 +22,8 @@ pub struct MarkdownPreview {
     pub svgs: HashMap<String, svg::Handle>,
     /// Keep track of images in progress/downloading
     pub images_in_progress: HashSet<String>,
+    /// Whether some text of the preview is selected
+    pub has_selection: bool,
 }
 
 impl MarkdownPreview {
