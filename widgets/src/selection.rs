@@ -74,7 +74,9 @@ impl Selection {
         };
         let to = if index == last.block { last.text } else { end };
 
-        (from < to).then_some(from..to)
+        // Empty lines in the middle count, or they would be missing when copying
+        let is_middle = first.block < index && index < last.block;
+        (from < to || is_middle).then_some(from..to)
     }
 }
 
@@ -342,8 +344,9 @@ impl SelectedText {
         };
 
         if let Some(previous) = self.previous.replace(bounds) {
-            let same_row =
-                bounds.y < previous.y + previous.height && previous.y < bounds.y + bounds.height;
+            // Lines right below each other may overlap a bit because of rounding
+            let same_row = bounds.y + 1.0 < previous.y + previous.height
+                && previous.y + 1.0 < bounds.y + bounds.height;
             if !same_row {
                 self.text.push('\n');
             } else if !self.text.ends_with(' ') {

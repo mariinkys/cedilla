@@ -349,14 +349,15 @@ async fn copies_across_code_blocks() {
     let mut preview = Preview::new(&markdown).await;
     let blocks = preview.blocks();
 
-    preview.drag(start(blocks[0]), end(blocks[3]));
+    // Each block has 4 lines
+    preview.drag(start(blocks[0]), end(blocks[9]));
     assert_eq!(
         preview.copy(),
         Some(format!("before\n{code}\n{code}\nafter"))
     );
 
     // Selecting inside one of them doesn't affect the other
-    preview.drag(start(blocks[1]), end(blocks[1]));
+    preview.drag(start(blocks[1]), end(blocks[4]));
     assert_eq!(preview.copy().as_deref(), Some(code));
 }
 
