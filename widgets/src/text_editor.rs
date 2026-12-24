@@ -138,7 +138,6 @@ where
     wrapping: Wrapping,
     ellipsize: Ellipsize,
     retain_focus_on_external_click: bool,
-    is_code_block: bool,
     class: Theme::Class<'a>,
     key_binding: Option<Box<dyn Fn(KeyPress) -> Option<Binding<Message>> + 'a>>,
     on_edit: Option<Box<dyn Fn(Action) -> Message + 'a>>,
@@ -169,7 +168,6 @@ where
             wrapping: Wrapping::WordOrGlyph,
             ellipsize: Ellipsize::default(),
             retain_focus_on_external_click: false,
-            is_code_block: false,
             class: <Theme as Catalog>::default(),
             key_binding: None,
             on_edit: None,
@@ -233,12 +231,6 @@ where
     /// Controls wether to lose the text selection on external click
     pub fn retain_focus_on_external_click(mut self, value: bool) -> Self {
         self.retain_focus_on_external_click = value;
-        self
-    }
-
-    /// If this text editor is used as a codeblock (changes styling)
-    pub fn is_code_block(mut self, value: bool) -> Self {
-        self.is_code_block = value;
         self
     }
 
@@ -323,7 +315,6 @@ where
             wrapping: self.wrapping,
             ellipsize: self.ellipsize,
             retain_focus_on_external_click: self.retain_focus_on_external_click,
-            is_code_block: self.is_code_block,
             class: self.class,
             key_binding: self.key_binding,
             on_edit: self.on_edit,
@@ -1132,7 +1123,7 @@ where
         let style = theme.style(
             &self.class,
             self.last_status.unwrap_or(Status::Active),
-            self.is_code_block,
+            false,
         );
 
         renderer.fill_quad(

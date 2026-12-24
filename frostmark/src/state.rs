@@ -4,6 +4,7 @@
 //
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use html5ever::{ParseOpts, tendril::TendrilSink};
 use markup5ever_rcdom::RcDom;
@@ -30,8 +31,9 @@ use crate::structs::{UpdateMsg, UpdateMsgKind};
 /// ```
 pub struct MarkState {
     pub(crate) dom: RcDom,
+    /// Different for every document, to know when the one on screen changed
+    pub(crate) version: u64,
 
-    pub(crate) selection_state: HashMap<String, widgets::text_editor::Content>,
     pub(crate) dropdown_state: HashMap<usize, bool>,
 }
 
@@ -52,21 +54,16 @@ impl MarkState {
             // Will not panic as reading from &[u8] cannot fail
             .unwrap();
 
-        let mut selection_state = HashMap::new();
         let mut dropdown_state = HashMap::new();
         let mut dropdown_counter = 0;
 
-        find_state(
-            &dom.document,
-            &mut selection_state,
-            &mut dropdown_state,
-            &mut dropdown_counter,
-            false,
-        );
+        find_state(&dom.document, &mut dropdown_state, &mut dropdown_counter);
+
+        static NEXT_VERSION: AtomicU64 = AtomicU64::new(0);
 
         Self {
             dom,
-            selection_state,
+            version: NEXT_VERSION.fetch_add(1, Ordering::Relaxed),
             dropdown_state,
         }
     }
@@ -112,18 +109,10 @@ impl MarkState {
     ///
     /// Call this method after receiving an update message
     /// from [`crate::MarkWidget::on_updating_state`].
-    /// It currently handles the update of text selection
-    /// within code blocks, but additional use cases may be
-    /// supported in the future.
+    /// It currently handles opening and closing `<details>`,
+    /// but additional use cases may be supported in the future.
     pub fn update(&mut self, action: UpdateMsg) {
         match action.kind {
-            UpdateMsgKind::TextEditor(code, action) => {
-                if !action.is_edit()
-                    && let Some(n) = self.selection_state.get_mut(&code)
-                {
-                    n.perform(action);
-                }
-            }
             UpdateMsgKind::DetailsToggle(id, action) => {
                 self.dropdown_state.insert(id, action);
             }
@@ -153,54 +142,18 @@ impl Default for MarkState {
 
 fn find_state(
     node: &markup5ever_rcdom::Node,
-    selection_state: &mut HashMap<String, widgets::text_editor::Content>,
     dropdown_state: &mut HashMap<usize, bool>,
     dropdown_counter: &mut usize,
-    scan_text: bool,
 ) {
-    let borrow = node.children.borrow();
-    match &node.data {
-        markup5ever_rcdom::NodeData::Element { name, .. } if &name.local == "code" => {
-            for child in &*borrow {
-                find_state(
-                    child,
-                    selection_state,
-                    dropdown_state,
-                    dropdown_counter,
-                    true,
-                );
-            }
-        }
-        markup5ever_rcdom::NodeData::Element { name, .. } if &name.local == "details" => {
-            dropdown_state.insert(*dropdown_counter, false);
-            *dropdown_counter += 1;
-            for child in &*borrow {
-                find_state(
-                    child,
-                    selection_state,
-                    dropdown_state,
-                    dropdown_counter,
-                    false,
-                );
-            }
-        }
-        markup5ever_rcdom::NodeData::Text { contents } if scan_text => {
-            let contents = contents.borrow().to_string();
-            let trimmed = contents.trim_end_matches('\n').to_string();
-            let v = widgets::text_editor::Content::with_text(&trimmed);
-            selection_state.insert(contents.clone(), v);
-        }
-        _ => {
-            for child in &*borrow {
-                find_state(
-                    child,
-                    selection_state,
-                    dropdown_state,
-                    dropdown_counter,
-                    scan_text,
-                );
-            }
-        }
+    if let markup5ever_rcdom::NodeData::Element { name, .. } = &node.data
+        && &name.local == "details"
+    {
+        dropdown_state.insert(*dropdown_counter, false);
+        *dropdown_counter += 1;
+    }
+
+    for child in &*node.children.borrow() {
+        find_state(child, dropdown_state, dropdown_counter);
     }
 }
 

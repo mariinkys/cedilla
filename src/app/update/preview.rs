@@ -4,9 +4,11 @@ use crate::app::core::utils::Image;
 use crate::app::core::utils::scroll::{ScrollOrigin, abs, classify, proportional_y};
 use crate::app::{
     AppModel, Message, PreviewState, State, editor_scrollable_id, preview_scrollable_id,
+    preview_text_id,
 };
 use crate::config::BoolState;
-use cosmic::iced::widget::scrollable::scroll_to;
+use cosmic::iced::advanced::widget::{operate, operation::focusable};
+use cosmic::iced::widget::scrollable::{AbsoluteOffset, scroll_by, scroll_to};
 use cosmic::iced::widget::{pane_grid, scrollable};
 use cosmic::prelude::*;
 use cosmic::widget::{self};
@@ -21,6 +23,19 @@ impl AppModel {
             preview.markstate.update(message)
         }
         Task::none()
+    }
+
+    /// Focusing the preview unfocuses the editor, so Ctrl+C copies from only one of them.
+    pub fn handle_focus_preview(&mut self) -> Task<cosmic::Action<Message>> {
+        operate(focusable::focus(preview_text_id()))
+    }
+
+    pub fn handle_scroll_preview(&mut self, distance: f32) -> Task<cosmic::Action<Message>> {
+        let offset = AbsoluteOffset {
+            x: 0.0,
+            y: distance,
+        };
+        scroll_by(preview_scrollable_id(), offset)
     }
 
     pub fn handle_image_downloaded(

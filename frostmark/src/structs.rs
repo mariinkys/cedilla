@@ -6,10 +6,7 @@
 use std::{ops::Add, sync::Arc};
 
 use bitflags::bitflags;
-use cosmic::iced::{
-    Element, Font, Length,
-    widget::{self, text_editor},
-};
+use cosmic::iced::{Element, Font, Length, advanced::widget::Id, widget};
 
 use crate::state::MarkState;
 
@@ -90,7 +87,6 @@ pub struct UpdateMsg {
 
 #[derive(Debug, Clone)]
 pub enum UpdateMsgKind {
-    TextEditor(String, text_editor::Action),
     DetailsToggle(usize, bool),
 }
 
@@ -101,6 +97,13 @@ type FUpdate<M> = Arc<dyn Fn(UpdateMsg) -> M>;
 type FToggleCheckbox<M> = Arc<dyn Fn(usize, bool) -> M>;
 pub(crate) type FStyleLinkButton<T> =
     Arc<dyn Fn(&T, widget::button::Status) -> widget::button::Style + 'static>;
+
+/// See [`MarkWidget::selectable`].
+pub(crate) struct Selectable<M> {
+    pub(crate) id: Id,
+    pub(crate) on_focus: M,
+    pub(crate) on_auto_scroll: Box<dyn Fn(f32) -> M>,
+}
 
 /// The widget to be constructed every frame.
 ///
@@ -150,6 +153,8 @@ pub struct MarkWidget<'a, Message, Theme = cosmic::iced::Theme> {
 
     pub(crate) current_checkbox_id: usize,
     pub(crate) fn_toggling_checkbox: Option<FToggleCheckbox<Message>>,
+
+    pub(crate) selectable: Option<Selectable<Message>>,
 }
 
 impl<'a, M: 'a, T: 'a> MarkWidget<'a, M, T> {
@@ -179,6 +184,7 @@ impl<'a, M: 'a, T: 'a> MarkWidget<'a, M, T> {
             current_mermaid_id: 0,
             current_checkbox_id: 0,
             fn_toggling_checkbox: None,
+            selectable: None,
         }
     }
 
@@ -321,8 +327,8 @@ impl<'a, M: 'a, T: 'a> MarkWidget<'a, M, T> {
     /// enum Message { UpdateDocument(UpdateMsg) }
     ///
     /// impl App {
-    ///     fn view(&self) -> iced::Element<'_, Message> {
-    ///         iced::widget::container(
+    ///     fn view(&self) -> cosmic::iced::Element<'_, Message, cosmic::Theme> {
+    ///         cosmic::iced::widget::container(
     ///             MarkWidget::new(&self.mark_state)
     ///                 .on_updating_state(|n| Message::UpdateDocument(n))
     ///         ).padding(10).into()
@@ -340,7 +346,7 @@ impl<'a, M: 'a, T: 'a> MarkWidget<'a, M, T> {
     ///
     /// # Notes:
     /// - This feature is optional but recommended.
-    ///   Without it, some features like code block selection may be disabled.
+    ///   Without it, some features like closing `<details>` may be disabled.
     /// - It takes in a closure that returns the message to pass when the state is updated.
     #[must_use]
     pub fn on_updating_state(mut self, f: impl Fn(UpdateMsg) -> M + 'static) -> Self {
@@ -427,6 +433,28 @@ impl<'a, M: 'a, T: 'a> MarkWidget<'a, M, T> {
         self.fn_toggling_checkbox = Some(Arc::new(f));
         self
     }
+
+    /// Lets the user select text with the mouse and copy it with Ctrl+C.
+    ///
+    /// `on_focus` is published when the text is clicked. The app should respond
+    /// by focusing `id`, so that other widgets stop reacting to the keyboard.
+    ///
+    /// `on_auto_scroll` is published while a selection is dragged past the top or
+    /// bottom edge of the visible area. The app should scroll by that distance.
+    #[must_use]
+    pub fn selectable(
+        mut self,
+        id: Id,
+        on_focus: M,
+        on_auto_scroll: impl Fn(f32) -> M + 'static,
+    ) -> Self {
+        self.selectable = Some(Selectable {
+            id,
+            on_focus,
+            on_auto_scroll: Box::new(on_auto_scroll),
+        });
+        self
+    }
 }
 
 #[derive(Default)]
@@ -477,9 +505,7 @@ where
     pub fn render_aligned(self, align: Option<ChildAlignment>) -> Element<'a, M, T> {
         match self {
             RenderedSpan::Spans(spans) => {
-                let mut text = widget::rich_text(spans)
-                    .on_link_click(|n| n)
-                    .wrapping(widget::text::Wrapping::WordOrGlyph);
+                let mut text = widgets::SelectableRich::new(spans);
 
                 if let Some(align) = align {
                     let align: cosmic::iced::Alignment = align.into();

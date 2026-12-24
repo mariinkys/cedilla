@@ -17,7 +17,7 @@ use cosmic::cosmic_theme::{self, ThemeMode};
 use cosmic::iced::core::keyboard::{Key, Modifiers};
 use cosmic::iced::core::window;
 use cosmic::iced::widget::{center, column, row, scrollable, tooltip};
-use cosmic::iced::{Alignment, Event, Font, Length, Padding, Subscription, highlighter};
+use cosmic::iced::{Alignment, Color, Event, Font, Length, Padding, Subscription, highlighter};
 use cosmic::widget::space::horizontal;
 use cosmic::widget::{self, about::About, menu};
 use cosmic::widget::{
@@ -266,6 +266,10 @@ pub enum Message {
     ClipboardText(PasteMode, Option<String>),
     /// A checkbox in the preview was clicked (index in the document, new value)
     ToggleCheckbox(usize, bool),
+    /// The text of the preview was clicked: take the keyboard focus from the editor
+    FocusPreview,
+    /// Scroll the preview by some distance, while selecting text past its edges
+    ScrollPreview(f32),
 
     /// Mouse pressed on the sidebar edge
     SidebarResizeStart,
@@ -846,6 +850,8 @@ impl cosmic::Application for AppModel {
             Message::Undo => self.handle_undo(),
             Message::Redo => self.handle_redo(),
             Message::EnsureCursorVisible => self.handle_ensure_cursor_visible(),
+            Message::FocusPreview => self.handle_focus_preview(),
+            Message::ScrollPreview(distance) => self.handle_scroll_preview(distance),
             Message::RefreshPreview(generation) => self.handle_refresh_preview(generation),
 
             Message::Search(action) => self.handle_search(action),
@@ -1188,6 +1194,10 @@ fn cedilla_main_view<'a>(
     scrollbar_width: f32,
 ) -> Element<'a, Message> {
     let spacing = theme::active().cosmic().spacing;
+    let selection_color = Color {
+        a: 0.4,
+        ..theme::active().cosmic().accent_color().into()
+    };
 
     let create_editor = move || {
         container(responsive(move |size| {
@@ -1289,6 +1299,15 @@ fn cedilla_main_view<'a>(
                             .on_clicking_link(Message::LaunchUrl)
                             .on_copying_code(Message::CopyToClipboard)
                             .on_toggling_checkbox(Message::ToggleCheckbox)
+                            .selectable(
+                                preview_text_id(),
+                                Message::FocusPreview,
+                                Message::ScrollPreview,
+                            )
+                            .style(frostmark::Style {
+                                selection_color: Some(selection_color),
+                                ..Default::default()
+                            })
                             .font(font)
                             .text_size(app_config.text_size)
                             .code_highlight_theme(highlighter_theme)
@@ -1634,6 +1653,11 @@ fn text_editor_key_bindings(
 /// Returns the text editor scrollable Id
 fn editor_scrollable_id() -> widget::Id {
     widget::Id::new("editor_scroll")
+}
+
+/// Returns the Id of the selectable text of the preview
+fn preview_text_id() -> widget::Id {
+    widget::Id::new("preview_text")
 }
 
 /// Returns the cotnent preview scrollable Id

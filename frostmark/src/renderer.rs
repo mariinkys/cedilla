@@ -13,7 +13,7 @@ use crate::{
     },
     widgets::{link_text, underline},
 };
-use widgets::TextEditor;
+use widgets::{CodeBlock, SelectableRich, SelectionArea};
 
 use super::structs::ChildData;
 
@@ -355,12 +355,14 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
                     } else {
                         "- ".to_string()
                     };
-                    let bullet = widget::text(bullet).size(size);
                     let content = self.render_children(node, data).render();
 
                     if rtl {
-                        widget::row![content, bullet].into()
+                        // Not selectable: texts are copied in the order they
+                        // appear here, so the marker would end up after its item.
+                        widget::row![content, widget::text(bullet).size(size)].into()
                     } else {
+                        let bullet = SelectableRich::new(vec![widget::span(bullet).size(size)]);
                         widget::row![bullet, content].into()
                     }
                 }
@@ -631,66 +633,40 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
     }
 
     fn codeblock(&self, code: String, size: f32, inline: bool) -> RenderedSpan<'a, M, T> {
-        if let (false, Some(state), Some(select)) = (
-            inline,
-            self.state.selection_state.get(&code),
-            self.fn_update.clone(),
-        ) {
-            let code_for_editor = code.clone();
-
-            let on_action = move |action| {
-                select(UpdateMsg {
-                    kind: UpdateMsgKind::TextEditor(code_for_editor.clone(), action),
-                })
-            };
-
-            let editor = TextEditor::new(state)
-                .is_code_block(true)
-                .size(size)
-                .padding(20)
-                .font(self.font_mono)
-                .on_action(on_action);
-
-            if let Some(on_copy) = &self.fn_copying_code {
-                let copy_btn: Element<'a, M, T, cosmic::Renderer> = widget::mouse_area(
-                    widget::container(
-                        widget::svg(widget::svg::Handle::from_memory(COPY_ICON_BYTES))
-                            .width(16)
-                            .height(16),
-                    )
-                    .padding(4)
-                    .width(28)
-                    .height(28),
-                )
-                .on_press(on_copy(code))
-                .interaction(cosmic::iced::mouse::Interaction::Pointer)
-                .into();
-
-                let overlay: Element<'a, M, T, cosmic::Renderer> = widget::row![
-                    widget::space().width(Length::Fill),
-                    widget::column![copy_btn, widget::space().height(Length::Fill),]
-                ]
-                .padding(8)
-                .into();
-
-                let highlighted_editor: Element<'a, M, T, cosmic::Renderer> =
-                    if let Some(language) = &self.current_code_language {
-                        editor.highlight(language, self.code_highlight_theme).into()
-                    } else {
-                        editor.into()
-                    };
-
-                widget::stack![highlighted_editor, overlay].into()
-            } else {
-                if let Some(language) = &self.current_code_language {
-                    editor.highlight(language, self.code_highlight_theme).into()
-                } else {
-                    editor.into()
-                }
-            }
-        } else {
-            RenderedSpan::Spans(vec![widget::span(code).size(size).font(self.font_mono)])
+        if inline {
+            return RenderedSpan::Spans(vec![widget::span(code).size(size).font(self.font_mono)]);
         }
+
+        let mut block = CodeBlock::new(code.trim_end_matches('\n'), size, self.font_mono);
+        if let Some(language) = &self.current_code_language {
+            block = block.highlight(language, self.code_highlight_theme);
+        }
+
+        let Some(on_copy) = &self.fn_copying_code else {
+            return block.into();
+        };
+
+        let copy_btn: Element<'a, M, T> = widget::mouse_area(
+            widget::container(
+                widget::svg(widget::svg::Handle::from_memory(COPY_ICON_BYTES))
+                    .width(16)
+                    .height(16),
+            )
+            .padding(4)
+            .width(28)
+            .height(28),
+        )
+        .on_press(on_copy(code))
+        .interaction(cosmic::iced::mouse::Interaction::Pointer)
+        .into();
+
+        let overlay = widget::row![
+            widget::space().width(Length::Fill),
+            widget::column![copy_btn, widget::space().height(Length::Fill)]
+        ]
+        .padding(8);
+
+        widget::stack![block, overlay].into()
     }
 }
 
@@ -909,7 +885,25 @@ fn is_block_element(node: &Node) -> bool {
 impl<'a, M: Clone + 'static, T: ValidTheme + 'a> From<MarkWidget<'a, M, T>> for Element<'a, M, T> {
     fn from(mut value: MarkWidget<'a, M, T>) -> Self {
         let node = &value.state.dom.document;
-        value.traverse_node(node, ChildData::default()).render()
+        let content = value.traverse_node(node, ChildData::default()).render();
+
+        let Some(selectable) = value.selectable else {
+            return content;
+        };
+        let color = value
+            .style
+            .and_then(|n| n.selection_color)
+            .unwrap_or_else(|| cosmic::iced::Color::from_rgba8(0x5A, 0x6B, 0x9E, 0.4));
+
+        SelectionArea::new(
+            selectable.id,
+            content,
+            value.state.version,
+            color,
+            selectable.on_focus,
+            selectable.on_auto_scroll,
+        )
+        .into()
     }
 }
 
