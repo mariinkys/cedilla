@@ -9,7 +9,7 @@ use crate::app::{
     text_editor_id,
 };
 use crate::config::BoolState;
-use cosmic::iced::widget::scrollable::scroll_to;
+use cosmic::iced::widget::scrollable::{AbsoluteOffset, scroll_by, scroll_to};
 use cosmic::prelude::*;
 use cosmic::widget::text_editor::{Cursor, Position};
 use widgets::text_editor;
@@ -83,6 +83,10 @@ impl AppModel {
 
         // batch, not chain: scrolling shouldn't wait for the preview or image downloads
         Task::batch([preview_task, ensure_cursor_visible()])
+    }
+
+    pub fn handle_editor_auto_scroll(&mut self, y: f32) -> Task<cosmic::Action<Message>> {
+        scroll_by(editor_scrollable_id(), AbsoluteOffset { x: 0.0, y })
     }
 
     /// Debounced preview re-render. Only the latest scheduled refresh does any work.

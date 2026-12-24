@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0
 
+mod auto_scroll;
 pub mod close_menu_on_scroll;
 pub mod code_block;
 pub mod gif;

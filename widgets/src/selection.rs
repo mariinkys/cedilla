@@ -22,17 +22,12 @@ use cosmic::iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, clipboard, layout, mouse, overlay, renderer, text,
 };
 use cosmic::iced::keyboard;
-use cosmic::iced::time::{Duration, Instant};
 use cosmic::iced::{
     Background, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Vector,
     alignment, window,
 };
 
-/// Auto-scroll speed: points per second for each point the mouse is outside the
-/// visible area, so moving it further away scrolls faster.
-const AUTO_SCROLL_SPEED: f32 = 10.0;
-/// Time between two auto-scroll steps.
-const AUTO_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
+use crate::auto_scroll::{AutoScroll, distance_outside};
 
 type Paragraph = <cosmic::Renderer as text::Renderer>::Paragraph;
 
@@ -517,47 +512,6 @@ impl<'a, Message, Theme> SelectionArea<'a, Message, Theme> {
         }
     }
 
-    /// Scrolls one step if a selection is being dragged outside the visible
-    /// area, and asks for another redraw to take the next one.
-    fn auto_scroll(
-        &self,
-        state: &mut State,
-        bounds: Rectangle,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        now: Instant,
-        shell: &mut Shell<'_, Message>,
-    ) {
-        let last_step = state.last_auto_scroll.take();
-
-        if !state.is_dragging {
-            return;
-        }
-        let Some(point) = cursor.land().position() else {
-            return;
-        };
-
-        let outside = distance_outside(point.y, viewport.y, viewport.height);
-        // How much is left to scroll in each direction
-        let up = (viewport.y - bounds.y).max(0.0);
-        let down = (bounds.y + bounds.height - viewport.y - viewport.height).max(0.0);
-        if (outside <= 0.0 || down < 1.0) && (outside >= 0.0 || up < 1.0) {
-            return;
-        }
-
-        // A late redraw shouldn't make the text jump
-        let elapsed = last_step.map_or(AUTO_SCROLL_INTERVAL, |last| {
-            now.saturating_duration_since(last)
-                .min(AUTO_SCROLL_INTERVAL * 3)
-        });
-        let step = outside * AUTO_SCROLL_SPEED * elapsed.as_secs_f32();
-
-        state.last_auto_scroll = Some(now);
-        let step = step.clamp(-up, down);
-        shell.publish((self.on_event)(SelectionEvent::AutoScroll(step)));
-        shell.request_redraw_at(now + AUTO_SCROLL_INTERVAL);
-    }
-
     /// A selection with all the text, or `None` if there isn't any.
     fn everything(
         &mut self,
@@ -618,7 +572,7 @@ struct State {
     is_dragging: bool,
     is_focused: bool,
     last_click: Option<mouse::Click>,
-    last_auto_scroll: Option<Instant>,
+    auto_scroll: AutoScroll,
     request: Option<Request>,
 }
 
@@ -788,7 +742,16 @@ impl<Message: Clone, Theme> Widget<Message, Theme, cosmic::Renderer>
                 self.drag(tree, layout, cursor, renderer, shell);
 
                 let state = tree.state.downcast_mut::<State>();
-                self.auto_scroll(state, layout.bounds(), cursor, viewport, *now, shell);
+                if let Some(distance) = state.auto_scroll.step(
+                    state.is_dragging,
+                    layout.bounds(),
+                    cursor,
+                    viewport,
+                    *now,
+                    shell,
+                ) {
+                    shell.publish((self.on_event)(SelectionEvent::AutoScroll(distance)));
+                }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 tree.state.downcast_mut::<State>().is_dragging = false;
@@ -895,12 +858,6 @@ where
     fn from(area: SelectionArea<'a, Message, Theme>) -> Self {
         Element::new(area)
     }
-}
-
-/// How far `value` is from the segment that starts at `start`: negative before
-/// it, positive after it and 0 inside.
-fn distance_outside(value: f32, start: f32, length: f32) -> f32 {
-    (value - start).min(0.0) + (value - start - length).max(0.0)
 }
 
 /// Bytes of the word in `line` that contains or touches the position `byte`.

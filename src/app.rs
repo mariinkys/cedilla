@@ -246,6 +246,8 @@ pub enum Message {
 
     /// Callback after some action is performed on the text editor
     Edit(text_editor::Action),
+    /// Scroll the editor by some distance, while selecting text past its edges
+    EditorAutoScroll(f32),
     /// Apply formatting to selected text
     ApplyFormatting(utils::SelectionAction),
     /// Undo requested
@@ -844,6 +846,7 @@ impl cosmic::Application for AppModel {
 
             // Editor
             Message::Edit(action) => self.handle_edit(action),
+            Message::EditorAutoScroll(distance) => self.handle_editor_auto_scroll(distance),
             Message::ApplyFormatting(action) => self.handle_apply_formatting(action),
             Message::Undo => self.handle_undo(),
             Message::Redo => self.handle_redo(),
@@ -1230,7 +1233,8 @@ fn cedilla_main_view<'a>(
                     .font(font)
                     .padding(0)
                     .retain_focus_on_external_click(!editor.search.show_search_box)
-                    .on_action(Message::Edit),
+                    .on_action(Message::Edit)
+                    .on_auto_scroll(Message::EditorAutoScroll),
             )
             .id(editor_scrollable_id())
             .direction(fading_scrollbar(scrollbar_width))

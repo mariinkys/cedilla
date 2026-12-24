@@ -62,6 +62,8 @@ use cosmic::iced::time::{Duration, Instant};
 use cosmic::iced::window;
 use cosmic::widget::text_editor::{Line, LineEnding, Selection};
 
+use crate::auto_scroll::AutoScroll;
+
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ops::DerefMut;
@@ -141,6 +143,7 @@ where
     class: Theme::Class<'a>,
     key_binding: Option<Box<dyn Fn(KeyPress) -> Option<Binding<Message>> + 'a>>,
     on_edit: Option<Box<dyn Fn(Action) -> Message + 'a>>,
+    on_auto_scroll: Option<Box<dyn Fn(f32) -> Message + 'a>>,
     highlighter_settings: Highlighter::Settings,
     highlighter_format: fn(&Highlighter::Highlight, &Theme) -> highlighter::Format<Renderer::Font>,
     last_status: Option<Status>,
@@ -171,6 +174,7 @@ where
             class: <Theme as Catalog>::default(),
             key_binding: None,
             on_edit: None,
+            on_auto_scroll: None,
             highlighter_settings: (),
             highlighter_format: |_highlight, _theme| highlighter::Format::default(),
             last_status: None,
@@ -318,10 +322,18 @@ where
             class: self.class,
             key_binding: self.key_binding,
             on_edit: self.on_edit,
+            on_auto_scroll: self.on_auto_scroll,
             highlighter_settings: settings,
             highlighter_format: to_format,
             last_status: self.last_status,
         }
+    }
+
+    /// Sets the message produced while a selection is dragged past the top or
+    /// bottom edge of the visible area. The app should scroll by that distance.
+    pub fn on_auto_scroll(mut self, on_auto_scroll: impl Fn(f32) -> Message + 'a) -> Self {
+        self.on_auto_scroll = Some(Box::new(on_auto_scroll));
+        self
     }
 
     /// Sets the closure to produce key bindings on key presses.
@@ -677,6 +689,9 @@ pub struct State<Highlighter: text::Highlighter> {
     preedit: Option<input_method::Preedit>,
     last_click: Option<cosmic::iced::daemon::program::graphics::core::mouse::Click>,
     drag_click: Option<cosmic::iced::daemon::program::graphics::core::mouse::click::Kind>,
+    /// Where the selection was last dragged to, relative to the text
+    last_drag: Option<Point>,
+    auto_scroll: AutoScroll,
     partial_scroll: f32,
     /// Band-aid for duplicated IME commits on GNOME (libcosmic binds two
     /// zwp_text_input_v3 objects; mutter delivers the composition to both).
@@ -720,6 +735,14 @@ impl<Highlighter: text::Highlighter> State<Highlighter> {
     pub fn is_focused(&self) -> bool {
         self.focus.is_some()
     }
+
+    /// Whether the mouse is selecting text. After a double or triple click it isn't.
+    fn is_dragging(&self) -> bool {
+        matches!(
+            self.drag_click,
+            Some(cosmic::iced::daemon::program::graphics::core::mouse::click::Kind::Single)
+        )
+    }
 }
 
 impl<Highlighter: text::Highlighter> focusable::Focusable for State<Highlighter> {
@@ -753,6 +776,8 @@ where
             preedit: None,
             last_click: None,
             drag_click: None,
+            last_drag: None,
+            auto_scroll: AutoScroll::default(),
             partial_scroll: 0.0,
             last_commit: None,
             last_theme: RefCell::default(),
@@ -845,7 +870,7 @@ where
         renderer: &Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let Some(on_edit) = self.on_edit.as_ref() else {
             return;
@@ -882,6 +907,30 @@ where
                         focus.now + Duration::from_millis(millis_until_redraw as u64),
                     );
                 }
+
+                let is_dragging = state.is_dragging();
+
+                // The text may have scrolled under a mouse that isn't moving
+                if is_dragging
+                    && let Some(position) = drag_position(cursor, layout.bounds(), self.padding)
+                    && state.last_drag.is_some_and(|last| last != position)
+                {
+                    state.last_drag = Some(position);
+                    shell.publish(on_edit(Action::Drag(position)));
+                }
+
+                if let Some(on_auto_scroll) = &self.on_auto_scroll
+                    && let Some(distance) = state.auto_scroll.step(
+                        is_dragging,
+                        layout.bounds(),
+                        cursor,
+                        viewport,
+                        *now,
+                        shell,
+                    )
+                {
+                    shell.publish(on_auto_scroll(distance));
+                }
             }
             _ => {}
         }
@@ -906,11 +955,13 @@ where
                     state.focus = Some(Focus::now());
                     state.last_click = Some(click);
                     state.drag_click = Some(click.kind());
+                    state.last_drag = None;
 
                     shell.publish(on_edit(action));
                     shell.capture_event();
                 }
                 Update::Drag(position) => {
+                    state.last_drag = Some(position);
                     shell.publish(on_edit(Action::Drag(position)));
                 }
                 Update::Release => {
@@ -1441,6 +1492,13 @@ enum Ime {
     Commit(String),
 }
 
+/// The position of the mouse relative to the text. It can be outside of it, or
+/// outside the part that is visible: the selection then reaches the closest text.
+fn drag_position(cursor: mouse::Cursor, bounds: Rectangle, padding: Padding) -> Option<Point> {
+    let position = cursor.land().position()?;
+    Some(position - Vector::new(bounds.x + padding.left, bounds.y + padding.top))
+}
+
 impl<Message> Update<Message> {
     fn from_event<H: Highlighter>(
         event: &Event,
@@ -1479,17 +1537,9 @@ impl<Message> Update<Message> {
                     }
                 }
                 mouse::Event::ButtonReleased(mouse::Button::Left) => Some(Update::Release),
-                mouse::Event::CursorMoved { .. } => match state.drag_click {
-                    Some(
-                        cosmic::iced::daemon::program::graphics::core::mouse::click::Kind::Single,
-                    ) => {
-                        let cursor_position =
-                            cursor.position_in(bounds)? - Vector::new(padding.left, padding.top);
-
-                        Some(Update::Drag(cursor_position))
-                    }
-                    _ => None,
-                },
+                mouse::Event::CursorMoved { .. } if state.is_dragging() => {
+                    drag_position(cursor, bounds, padding).map(Update::Drag)
+                }
                 mouse::Event::WheelScrolled { delta } if cursor.is_over(bounds) => {
                     Some(Update::Scroll(match delta {
                         mouse::ScrollDelta::Lines { y, .. } => {
