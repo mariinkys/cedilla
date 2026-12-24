@@ -9,7 +9,12 @@ use cosmic::prelude::*;
 
 impl AppModel {
     pub fn handle_menu_action(&mut self, action: MenuAction) -> Task<cosmic::Action<Message>> {
-        let State::Ready { preview_state, .. } = &mut self.state else {
+        let State::Ready {
+            preview_state,
+            preview,
+            ..
+        } = &mut self.state
+        else {
             return Task::none();
         };
 
@@ -39,13 +44,23 @@ impl AppModel {
             MenuAction::TogglePreview => {
                 match preview_state {
                     PreviewState::Hidden => *preview_state = PreviewState::Shown,
-                    PreviewState::Shown => *preview_state = PreviewState::Hidden,
+                    PreviewState::Shown => {
+                        *preview_state = PreviewState::Hidden;
+                        // The selection is lost with the widget
+                        preview.has_selection = false;
+                    }
                 }
                 Task::none()
             }
             MenuAction::Undo => self.handle_undo(),
             MenuAction::Redo => self.handle_redo(),
             MenuAction::PasteImage => self.handle_paste_image(),
+            MenuAction::Cut => self.handle_cut(),
+            MenuAction::Copy => self.handle_copy(),
+            MenuAction::Paste => self.handle_paste(),
+            MenuAction::SelectAll => self.handle_select_all(),
+            MenuAction::PreviewCopy => self.handle_preview_copy(),
+            MenuAction::PreviewSelectAll => self.handle_preview_select_all(),
             MenuAction::Search => self.handle_search(utils::search::SearchAction::ToggleSearch),
             MenuAction::CloseCurrentDialog => {
                 self.handle_dialog_action(dialogs::DialogAction::DialogCancel)

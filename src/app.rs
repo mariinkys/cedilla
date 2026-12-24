@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0
 
-use crate::app::app_menu::MenuAction;
+use crate::app::app_menu::{MenuAction, editor_context_menu, preview_context_menu};
 use crate::app::context_page::ContextPage;
 use crate::app::core::editor::EditorState;
 use crate::app::core::preview::{MarkdownPreview, PreviewImage};
@@ -17,7 +17,7 @@ use cosmic::cosmic_theme::{self, ThemeMode};
 use cosmic::iced::core::keyboard::{Key, Modifiers};
 use cosmic::iced::core::window;
 use cosmic::iced::widget::{center, column, row, scrollable, tooltip};
-use cosmic::iced::{Alignment, Event, Font, Length, Padding, Subscription, highlighter};
+use cosmic::iced::{Alignment, Color, Event, Font, Length, Padding, Subscription, highlighter};
 use cosmic::widget::space::horizontal;
 use cosmic::widget::{self, about::About, menu};
 use cosmic::widget::{
@@ -30,7 +30,7 @@ use std::any::TypeId;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use widgets::{TextEditor, text_editor};
+use widgets::{SelectionEvent, TextEditor, text_editor};
 
 pub mod app_menu;
 mod context_page;
@@ -246,6 +246,8 @@ pub enum Message {
 
     /// Callback after some action is performed on the text editor
     Edit(text_editor::Action),
+    /// Scroll the editor by some distance, while selecting text past its edges
+    EditorAutoScroll(f32),
     /// Apply formatting to selected text
     ApplyFormatting(utils::SelectionAction),
     /// Undo requested
@@ -266,6 +268,8 @@ pub enum Message {
     ClipboardText(PasteMode, Option<String>),
     /// A checkbox in the preview was clicked (index in the document, new value)
     ToggleCheckbox(usize, bool),
+    /// Something happened while selecting text in the preview
+    PreviewSelection(SelectionEvent),
 
     /// Mouse pressed on the sidebar edge
     SidebarResizeStart,
@@ -842,10 +846,12 @@ impl cosmic::Application for AppModel {
 
             // Editor
             Message::Edit(action) => self.handle_edit(action),
+            Message::EditorAutoScroll(distance) => self.handle_editor_auto_scroll(distance),
             Message::ApplyFormatting(action) => self.handle_apply_formatting(action),
             Message::Undo => self.handle_undo(),
             Message::Redo => self.handle_redo(),
             Message::EnsureCursorVisible => self.handle_ensure_cursor_visible(),
+            Message::PreviewSelection(event) => self.handle_preview_selection(event),
             Message::RefreshPreview(generation) => self.handle_refresh_preview(generation),
 
             Message::Search(action) => self.handle_search(action),
@@ -1188,6 +1194,10 @@ fn cedilla_main_view<'a>(
     scrollbar_width: f32,
 ) -> Element<'a, Message> {
     let spacing = theme::active().cosmic().spacing;
+    let selection_color = Color {
+        a: 0.4,
+        ..theme::active().cosmic().accent_color().into()
+    };
 
     let create_editor = move || {
         container(responsive(move |size| {
@@ -1223,7 +1233,8 @@ fn cedilla_main_view<'a>(
                     .font(font)
                     .padding(0)
                     .retain_focus_on_external_click(!editor.search.show_search_box)
-                    .on_action(Message::Edit),
+                    .on_action(Message::Edit)
+                    .on_auto_scroll(Message::EditorAutoScroll),
             )
             .id(editor_scrollable_id())
             .direction(fading_scrollbar(scrollbar_width))
@@ -1247,6 +1258,8 @@ fn cedilla_main_view<'a>(
         .align_y(Alignment::Center)
     };
 
+    let editor_has_selection = editor.content.cursor().selection.is_some();
+
     let main_content: Element<'a, Message> = if matches!(preview_state, PreviewState::Hidden) {
         // Editor only view
         container(column![
@@ -1254,7 +1267,10 @@ fn cedilla_main_view<'a>(
                 .padding(3.)
                 .width(Length::Fill)
                 .class(theme::Container::Card),
-            scroll_activity_area(create_editor().into(), scrollbar_width < SCROLLBAR_WIDTH)
+            editor_context_menu(
+                scroll_activity_area(create_editor().into(), scrollbar_width < SCROLLBAR_WIDTH),
+                editor_has_selection,
+            )
         ])
         .width(Length::Fill)
         .height(Length::Fill)
@@ -1289,6 +1305,11 @@ fn cedilla_main_view<'a>(
                             .on_clicking_link(Message::LaunchUrl)
                             .on_copying_code(Message::CopyToClipboard)
                             .on_toggling_checkbox(Message::ToggleCheckbox)
+                            .selectable(preview_text_id(), Message::PreviewSelection)
+                            .style(frostmark::Style {
+                                selection_color: Some(selection_color),
+                                ..Default::default()
+                            })
                             .font(font)
                             .text_size(app_config.text_size)
                             .code_highlight_theme(highlighter_theme)
@@ -1344,6 +1365,11 @@ fn cedilla_main_view<'a>(
             // Bring the scrollbars back while the pointer moves over the pane.
             let pane_content =
                 scroll_activity_area(pane_content, scrollbar_width < SCROLLBAR_WIDTH);
+
+            let pane_content = match content {
+                PaneContent::Editor => editor_context_menu(pane_content, editor_has_selection),
+                PaneContent::Preview => preview_context_menu(pane_content, preview.has_selection),
+            };
 
             pane_grid::Content::new(pane_content)
                 .title_bar(pane_grid::TitleBar::new(create_title(icon_name, title)).padding(3.))
@@ -1634,6 +1660,11 @@ fn text_editor_key_bindings(
 /// Returns the text editor scrollable Id
 fn editor_scrollable_id() -> widget::Id {
     widget::Id::new("editor_scroll")
+}
+
+/// Returns the Id of the selectable text of the preview
+fn preview_text_id() -> widget::Id {
+    widget::Id::new("preview_text")
 }
 
 /// Returns the cotnent preview scrollable Id

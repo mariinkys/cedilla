@@ -4,13 +4,16 @@ use crate::app::core::utils::Image;
 use crate::app::core::utils::scroll::{ScrollOrigin, abs, classify, proportional_y};
 use crate::app::{
     AppModel, Message, PreviewState, State, editor_scrollable_id, preview_scrollable_id,
+    preview_text_id,
 };
 use crate::config::BoolState;
-use cosmic::iced::widget::scrollable::scroll_to;
+use cosmic::iced::advanced::widget::{operate, operation::focusable};
+use cosmic::iced::widget::scrollable::{AbsoluteOffset, scroll_by, scroll_to};
 use cosmic::iced::widget::{pane_grid, scrollable};
 use cosmic::prelude::*;
 use cosmic::widget::{self};
 use frostmark::UpdateMsg;
+use widgets::{SelectionEvent, selection};
 
 impl AppModel {
     pub fn handle_update_mark_state(
@@ -21,6 +24,51 @@ impl AppModel {
             preview.markstate.update(message)
         }
         Task::none()
+    }
+
+    pub fn handle_preview_selection(
+        &mut self,
+        event: SelectionEvent,
+    ) -> Task<cosmic::Action<Message>> {
+        match event {
+            SelectionEvent::Focused => self.focus_preview(),
+            SelectionEvent::Changed { has_selection } => {
+                if let State::Ready { preview, .. } = &mut self.state {
+                    preview.has_selection = has_selection;
+                }
+                Task::none()
+            }
+            SelectionEvent::AutoScroll(y) => {
+                scroll_by(preview_scrollable_id(), AbsoluteOffset { x: 0.0, y })
+            }
+        }
+    }
+
+    /// Only one of the editor and the preview has the focus and a selection at a time,
+    /// so it's always clear what Ctrl+C copies.
+    fn focus_preview(&mut self) -> Task<cosmic::Action<Message>> {
+        if let State::Ready { editor, .. } = &mut self.state {
+            editor.content.deselect();
+        }
+
+        operate(focusable::focus(preview_text_id()))
+    }
+
+    pub fn handle_preview_copy(&mut self) -> Task<cosmic::Action<Message>> {
+        operate(selection::selected_text())
+            .map(|text| cosmic::action::app(Message::CopyToClipboard(text)))
+    }
+
+    pub fn handle_preview_select_all(&mut self) -> Task<cosmic::Action<Message>> {
+        let select_all = operate(selection::select_all(preview_text_id()))
+            .map(|event| cosmic::action::app(Message::PreviewSelection(event)));
+
+        self.focus_preview().chain(select_all)
+    }
+
+    pub fn clear_preview_selection(&mut self) -> Task<cosmic::Action<Message>> {
+        operate(selection::clear(preview_text_id()))
+            .map(|event| cosmic::action::app(Message::PreviewSelection(event)))
     }
 
     pub fn handle_image_downloaded(

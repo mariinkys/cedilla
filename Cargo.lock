@@ -9105,6 +9105,7 @@ name = "widgets"
 version = "0.1.0"
 dependencies = [
  "libcosmic",
+ "tokio",
 ]
 
 [[package]]

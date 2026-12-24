@@ -7,3 +7,6 @@ description = "Additional widgets for Cedilla"
 
 [dependencies]
 libcosmic.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
