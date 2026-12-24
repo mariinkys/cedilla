@@ -24,7 +24,7 @@ typst-kit = { version = "0.15.1", default-features = false, features = [
     "embedded-fonts",
 ] }
 
-merman = { version = "0.12.4", default-features = false, features = [
+merman = { version = "0.13.1", default-features = false, features = [
     "png",
     "outlined-svg",
     "system-fonts",

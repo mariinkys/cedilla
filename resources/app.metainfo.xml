@@ -154,6 +154,16 @@
   </keywords>
 
   <releases>
+      <release version="0.1.17" date="2026-12-24">
+          <description>
+              <p>Allow copying from preview</p>
+              <p>Allow scroll and select on both editor and preview panes</p>
+              <p>New context menu on selections with options to copy...</p>
+              <p
+                >Fixed issue that prevented the correct font from being selected</p>
+              <p>Updated dependencies</p>
+          </description>
+      </release>
     <release version="0.1.16" date="2026-12-14">
         <description>
             <p>PDF exporting now works locally, no Gotenberg server needed</p>

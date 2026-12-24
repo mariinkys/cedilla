@@ -1,6 +1,6 @@
 [package]
 name = "cedilla"
-version = "0.1.16"
+version = "0.1.17"
 edition = "2024"
 license = "GPL-3.0"
 description = "A markdown text editor for the COSMIC™ desktop"
@@ -60,12 +60,12 @@ rust-embed = "8.14.0"
 
 # Added by me
 serde = { version = "1.0.230", features = ["derive"] }
-tokio = { version = "1.54.2", features = ["fs", "time", "rt"] }
+tokio = { version = "1.55.0", features = ["fs", "time", "rt"] }
 anywho = "0.1.3"
 dirs = "7.0.0"
 ignore = "0.4.35"
 icu_collator = { version = "2.4.1", features = ["compiled_data"] }
-icu_locale = { version = "2.4.0", features = ["compiled_data"] }
+icu_locale = { version = "2.4.1", features = ["compiled_data"] }
 slotmap = "1.1.1"
 percent-encoding = "2.3.2"
 reqwest = { version = "0.13.5", default-features = false, features = [
@@ -80,7 +80,7 @@ image = { version = "0.25.10", default-features = false, features = [
     "gif",
 ] }
 grep = "0.4.2"
-notify = "9.0.0"
+notify = "9.0.1"
 jiff = "1.1.1"
 
 [workspace.dependencies.libcosmic]
