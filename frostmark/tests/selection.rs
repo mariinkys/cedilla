@@ -292,6 +292,19 @@ async fn copies_list_markers() {
 }
 
 #[tokio::test]
+async fn list_markers_are_level_with_their_text() {
+    // Without and with blank lines between the items
+    for markdown in ["1. a\n2. b", "1. a\n\n2. b", "- a\n\n- b"] {
+        let blocks = Preview::new(markdown).await.blocks();
+        assert_eq!(blocks.len(), 4);
+
+        for item in blocks.chunks(2) {
+            assert_eq!(item[0].y, item[1].y, "{markdown:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn copies_across_code_blocks() {
     let code = "fn main() {\n\n    let ñ = \"a\"; // b\n}";
     // The same code twice, with and without highlighting

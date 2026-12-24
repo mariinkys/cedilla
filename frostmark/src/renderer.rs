@@ -25,6 +25,9 @@ pub(crate) mod typst;
 const COPY_ICON_BYTES: &[u8] =
     include_bytes!("../../resources/icons/bundled/edit-copy-symbolic.svg");
 
+/// Space above and below a paragraph
+const PARAGRAPH_PADDING: f32 = 4.0;
+
 // Add everything to one place
 pub trait ValidTheme:
     widget::button::Catalog
@@ -177,7 +180,11 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
             .into(),
 
             "p" => widget::column![self.render_children(node, data).render()]
-                .padding(Padding::default().top(4.0).bottom(4.0))
+                .padding(
+                    Padding::default()
+                        .top(PARAGRAPH_PADDING)
+                        .bottom(PARAGRAPH_PADDING),
+                )
                 .into(),
 
             "h1" => padded_heading(self.render_children(node, data.heading(1)), 10.0),
@@ -357,13 +364,26 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> MarkWidget<'a, M, T> {
                     };
                     let content = self.render_children(node, data).render();
 
+                    // Items separated by blank lines contain paragraphs. Move the
+                    // marker down as much as their text, to keep both on one line.
+                    let top = if starts_with_paragraph(node) {
+                        PARAGRAPH_PADDING
+                    } else {
+                        0.0
+                    };
+                    let align_marker = |marker: Element<'a, M, T>| {
+                        widget::container(marker).padding(Padding::default().top(top))
+                    };
+
                     if rtl {
                         // Not selectable: texts are copied in the order they
                         // appear here, so the marker would end up after its item.
-                        widget::row![content, widget::text(bullet).size(size)].into()
+                        let bullet = widget::text(bullet).size(size).font(self.font);
+                        widget::row![content, align_marker(bullet.into())].into()
                     } else {
-                        let bullet = SelectableRich::new(vec![widget::span(bullet).size(size)]);
-                        widget::row![bullet, content].into()
+                        let bullet = widget::span(bullet).size(size).font(self.font);
+                        let bullet = SelectableRich::new(vec![bullet]);
+                        widget::row![align_marker(bullet.into()), content].into()
                     }
                 }
             }
@@ -905,6 +925,14 @@ impl<'a, M: Clone + 'static, T: ValidTheme + 'a> From<MarkWidget<'a, M, T>> for 
         )
         .into()
     }
+}
+
+/// Whether the first thing inside `node` is a `<p>`.
+fn starts_with_paragraph(node: &Node) -> bool {
+    let children = node.children.borrow();
+    let first = children.iter().find(|n| !is_node_useless(n));
+
+    first.is_some_and(|n| matches!(&n.data, NodeData::Element { name, .. } if &*name.local == "p"))
 }
 
 /// Whether this `<li>` is a task list item, i.e. starts with a checkbox
