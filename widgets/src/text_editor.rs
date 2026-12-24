@@ -438,6 +438,25 @@ where
         internal.editor.move_to(cursor);
     }
 
+    /// Clears the selection, if any, leaving the cursor where it is.
+    pub fn deselect(&mut self) {
+        let Cursor {
+            position,
+            selection: Some(_),
+        } = self.cursor()
+        else {
+            return;
+        };
+
+        // `move_to` alone keeps the old selection. A motion clears it, but it
+        // also moves the cursor to one of its ends.
+        self.perform(Action::Move(Motion::Left));
+        self.move_to(Cursor {
+            position,
+            selection: None,
+        });
+    }
+
     /// Returns the current cursor position of the [`Content`].
     pub fn cursor(&self) -> Cursor {
         self.0.borrow().editor.cursor()
@@ -1663,4 +1682,31 @@ pub(crate) fn convert_macos_shortcut(
     };
 
     Some(keyboard::Key::Named(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deselect_keeps_the_cursor() {
+        // Selected forwards and backwards: the cursor is at either end
+        for (from, to) in [(4, 7), (7, 4)] {
+            let at = |column| cosmic::widget::text_editor::Position { line: 1, column };
+            let mut content: Content = Content::with_text("one\ntwo three");
+            content.move_to(Cursor {
+                position: at(to),
+                selection: Some(at(from)),
+            });
+            assert!(content.selection().is_some());
+
+            content.deselect();
+            assert_eq!(content.selection(), None);
+            assert_eq!(content.cursor().position, at(to));
+
+            // Without a selection it does nothing
+            content.deselect();
+            assert_eq!(content.cursor().position, at(to));
+        }
+    }
 }

@@ -637,10 +637,8 @@ impl<Message: Clone, Theme> Widget<Message, Theme, cosmic::Renderer>
                     return;
                 };
 
-                if !state.is_focused {
-                    state.is_focused = true;
-                    shell.publish(self.on_focus.clone());
-                }
+                state.is_focused = true;
+                shell.publish(self.on_focus.clone());
 
                 let click = mouse::Click::new(point, mouse::Button::Left, state.last_click);
                 state.last_click = Some(click);

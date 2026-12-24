@@ -25,8 +25,13 @@ impl AppModel {
         Task::none()
     }
 
-    /// Focusing the preview unfocuses the editor, so Ctrl+C copies from only one of them.
+    /// Only one of the editor and the preview has the focus and a selection at a time,
+    /// so it's always clear what Ctrl+C copies.
     pub fn handle_focus_preview(&mut self) -> Task<cosmic::Action<Message>> {
+        if let State::Ready { editor, .. } = &mut self.state {
+            editor.content.deselect();
+        }
+
         operate(focusable::focus(preview_text_id()))
     }
 
